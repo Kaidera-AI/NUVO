@@ -4,8 +4,9 @@
 use std::sync::LazyLock;
 
 use jsonschema::{Registry, Validator};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+
+pub use nuvo_secrets::parse_unique_integers as parse_unique;
 
 const EVENT_URI: &str = "https://schemas.kaidera.invalid/nuvo/v1/events.v1.json";
 const RECEIPT_URI: &str = "https://schemas.kaidera.invalid/nuvo/v1/receipt.v1.json";
@@ -69,66 +70,4 @@ pub fn valid_receipt(value: &Value) -> bool {
 
 pub fn valid_rpc(value: &Value) -> bool {
     VALIDATORS.as_ref().is_some_and(|v| v.rpc.is_valid(value))
-}
-
-pub fn parse_unique(bytes: &[u8]) -> Option<Value> {
-    let mut parser = serde_json::Deserializer::from_slice(bytes);
-    let Unique(value) = Unique::deserialize(&mut parser).ok()?;
-    parser.end().ok()?;
-    Some(value)
-}
-
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(UniqueValue)
-    }
-}
-
-struct UniqueValue;
-
-impl<'de> Visitor<'de> for UniqueValue {
-    type Value = Unique;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JSON with unique member names")
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Unique, E> {
-        Ok(Unique(value.into()))
-    }
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Unique, E> {
-        Ok(Unique(value.into()))
-    }
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Unique, E> {
-        Ok(Unique(value.into()))
-    }
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Unique, E> {
-        Err(E::custom("expected integer number"))
-    }
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Unique, E> {
-        Ok(Unique(value.into()))
-    }
-    fn visit_unit<E: de::Error>(self) -> Result<Unique, E> {
-        Ok(Unique(Value::Null))
-    }
-
-    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Unique, S::Error> {
-        let mut values = Vec::new();
-        while let Some(Unique(value)) = seq.next_element::<Unique>()? {
-            values.push(value);
-        }
-        Ok(Unique(Value::Array(values)))
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Unique, M::Error> {
-        let mut values = Map::new();
-        while let Some((key, Unique(value))) = map.next_entry::<String, Unique>()? {
-            if values.insert(key, value).is_some() {
-                return Err(de::Error::custom("duplicate JSON member"));
-            }
-        }
-        Ok(Unique(Value::Object(values)))
-    }
 }

@@ -1,7 +1,11 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! Output filtering port for the trusted sinks.
+//! Output filtering and unambiguous decoding for trusted boundaries.
+
+mod json;
+
+pub use json::{parse_unique_integers, parse_unique_json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Sink {

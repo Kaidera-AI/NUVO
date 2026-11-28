@@ -103,7 +103,7 @@ pub(crate) fn decode(
     if response.body.len() > MAX_BODY_BYTES {
         return Err(Refusal::Protocol);
     }
-    let mut body: Value = serde_json::from_slice(&response.body).map_err(|_| Refusal::Protocol)?;
+    let mut body = nuvo_secrets::parse_unique_json(&response.body).ok_or(Refusal::Protocol)?;
     if body.get("error").is_some_and(|error| !error.is_null()) {
         return Err(Refusal::Protocol);
     }

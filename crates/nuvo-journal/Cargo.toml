@@ -13,7 +13,6 @@ publish.workspace = true
 jsonschema = { version = "0.58.3", default-features = false }
 nuvo-secrets = { path = "../nuvo-secrets" }
 rustix = { version = "1.1", features = ["fs", "process"] }
-serde = "1.0"
 serde_json = "1.0"
 
 [dev-dependencies]

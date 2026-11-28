@@ -363,3 +363,47 @@ fn chosen_and_served_model_grammar_are_checked_separately() {
     let reply = chat_with_served_model(Some(json!("gateway/Qualified"))).unwrap();
     assert_eq!(reply.receipt_model(), Some("gateway/Qualified"));
 }
+
+#[test]
+fn ambiguous_provider_response_is_refused_before_model_is_selected() {
+    let catalogue = catalogue();
+    for body in [
+        br#"{"model":"first","model":"second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture"}]}],"usage":{"input_tokens":1,"output_tokens":1}}"#.as_slice(),
+        br#"{"model":"second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture"}]}],"usage":{"input_tokens":1,"input_tokens":2,"output_tokens":1}}"#.as_slice(),
+    ] {
+        let transport = FixtureTransport {
+            calls: Rc::new(Cell::new(0)),
+            wire: WireFormat::OpenAiResponses,
+            destination: "http://127.0.0.1:9/v1/responses",
+            request: json!({"model":MODEL,"input":"synthetic prompt","stream":false,"store":false}),
+            response: Some(HttpResponse {
+                status: 200,
+                body: body.to_vec(),
+            }),
+        };
+        let mut client = ProviderClient::bind(
+            &catalogue, "responses-fixture", MODEL, None, transport, NoCredentials
+        ).unwrap();
+        assert!(matches!(
+            client.respond(ModelRequest {
+                wire: WireFormat::OpenAiResponses,
+                model: MODEL,
+                input: RESPONSES_INPUT,
+            }),
+            Err(Refusal::Protocol)
+        ));
+    }
+}
+
+#[test]
+fn provider_response_preserves_unambiguous_decimal_output() {
+    run_fixture(
+        "responses-fixture",
+        WireFormat::OpenAiResponses,
+        "http://127.0.0.1:9/v1/responses",
+        RESPONSES_INPUT,
+        json!({"model":MODEL,"input":"synthetic prompt","stream":false,"store":false}),
+        br#"{"model":"served-fixture","status":"completed","output":[{"type":"message","role":"assistant","score":0.5,"content":[{"type":"output_text","text":"Fixture"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"#,
+        "served-fixture",
+    );
+}

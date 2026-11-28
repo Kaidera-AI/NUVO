@@ -905,7 +905,6 @@ dependencies = [
  "jsonschema",
  "nuvo-secrets",
  "rustix",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -925,6 +924,7 @@ dependencies = [
 name = "nuvo-provider"
 version = "0.1.0"
 dependencies = [
+ "nuvo-secrets",
  "reqwest",
  "serde",
  "serde_json",
@@ -947,6 +947,7 @@ name = "nuvo-secrets"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "serde",
  "serde_json",
 ]
 
