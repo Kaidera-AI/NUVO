@@ -32,14 +32,18 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> Gateway<P> {
         writer: &Writer,
         input: &RunInput<'_>,
         request: &Value,
-    ) -> Result<Result<ModelResponse, Refusal>, JournalError> {
+        within_window: &dyn Fn() -> bool,
+    ) -> Result<Option<Result<ModelResponse, Refusal>>, JournalError> {
         writer.ensure_healthy()?;
         let bytes = writer.filter().encode(Sink::Journal, request)?;
-        Ok(self.provider.respond(ModelRequest {
+        if !within_window() {
+            return Ok(None);
+        }
+        Ok(Some(self.provider.respond(ModelRequest {
             wire: input.wire,
             model: input.requested_model,
             input: &bytes,
-        }))
+        })))
     }
 
     pub fn tool(
@@ -49,8 +53,17 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> Gateway<P> {
         call_no: usize,
         timestamp: &str,
         call: Call,
+        within_window: &dyn Fn() -> bool,
     ) -> Result<ToolStep, JournalError> {
-        invoke(writer, &self.guard, turn, call_no, timestamp, call)
+        invoke(
+            writer,
+            &self.guard,
+            turn,
+            call_no,
+            timestamp,
+            call,
+            within_window,
+        )
     }
 }
 
@@ -61,6 +74,7 @@ pub(super) enum ToolStep {
         refused: bool,
     },
     Uncertain,
+    WindowClosed,
 }
 
 fn invoke(
@@ -70,6 +84,7 @@ fn invoke(
     call_no: usize,
     timestamp: &str,
     call: Call,
+    within_window: &dyn Fn() -> bool,
 ) -> Result<ToolStep, JournalError> {
     let id = format!("tool-{call_no}");
     let operation = name(call.tool.operation());
@@ -90,10 +105,14 @@ fn invoke(
         turn,
         call: &id,
         timestamp,
+        within_window,
         inputs: Vec::new(),
         effect: None,
         journal_error: None,
     });
+    if !within_window() {
+        return Ok(ToolStep::WindowClosed);
+    }
     let output = if permitted {
         tools.run(guard, &call.path, call.tool)
     } else {
@@ -143,6 +162,8 @@ fn invoke(
         .append_fact("nuvo", "tool_result", timestamp, data)?;
     if uncertain {
         Ok(ToolStep::Uncertain)
+    } else if !within_window() {
+        Ok(ToolStep::WindowClosed)
     } else {
         Ok(ToolStep::Reply {
             id: call.id,
@@ -184,6 +205,7 @@ struct CallEvidence<'a> {
     turn: &'a str,
     call: &'a str,
     timestamp: &'a str,
+    within_window: &'a dyn Fn() -> bool,
     inputs: Vec<Value>,
     effect: Option<PendingEffect>,
     journal_error: Option<JournalError>,
@@ -240,6 +262,10 @@ impl Evidence for CallEvidence<'_> {
 }
 
 impl EffectGate for CallEvidence<'_> {
+    fn effect_allowed(&self) -> bool {
+        (self.within_window)()
+    }
+
     fn screen_write(&mut self, previous: Option<&[u8]>, next: &[u8]) -> bool {
         let filter = self.writer.filter();
         previous
@@ -249,7 +275,11 @@ impl EffectGate for CallEvidence<'_> {
     }
 
     fn commit_effect(&mut self, effect: &Effect) -> bool {
-        if self.effect.is_some() || !effect.changed() || self.verify_path(&effect.path).is_err() {
+        if self.effect.is_some()
+            || !effect.changed()
+            || self.verify_path(&effect.path).is_err()
+            || !self.effect_allowed()
+        {
             return false;
         }
         let pending = PendingEffect {
@@ -284,7 +314,7 @@ impl EffectGate for CallEvidence<'_> {
         }
         let data = json!({"effect_id":pending.id,"idempotency_key":pending.key,
                           "observed_sha256":pending.digest,"source":"operation"});
-        if self.append("effect_confirmed", data).is_err() {
+        if !self.effect_allowed() || self.append("effect_confirmed", data).is_err() {
             return false;
         }
         if let Some(pending) = &mut self.effect {

@@ -240,7 +240,15 @@ fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
                 token,
             )
             .map_err(|_| RunError::Authority)?;
-            let driver = live::Driver::new(bound, guard, journal, admission, filter, selection);
+            let driver = live::Driver::new(
+                bound,
+                guard,
+                journal,
+                admission,
+                filter,
+                selection,
+                client.deadline(),
+            );
             live::run(request, scope, client, driver)
         }
     }

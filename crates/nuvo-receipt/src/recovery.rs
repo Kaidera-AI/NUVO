@@ -60,6 +60,19 @@ pub fn recover_direct(
     timestamp: &str,
     cortex: &mut impl EvidenceReader,
 ) -> Result<SealedReceipt, RecoveryError> {
+    recover_direct_in_window(writer, timestamp, cortex, &|| true)
+}
+
+/// Use the same run window for readback and the local confirmation.
+pub fn recover_direct_in_window(
+    writer: &mut Writer,
+    timestamp: &str,
+    cortex: &mut impl EvidenceReader,
+    within_window: &dyn Fn() -> bool,
+) -> Result<SealedReceipt, RecoveryError> {
+    if !within_window() {
+        return Err(RecoveryError::Unconfirmed);
+    }
     if writer.identity()["mode"] != "direct-cortex" {
         return Err(RecoveryError::Mode);
     }
@@ -106,6 +119,9 @@ pub fn recover_direct(
     let row_id = writer.identity()["row_id"]
         .as_str()
         .ok_or(RecoveryError::ClaimMismatch)?;
+    if !within_window() {
+        return Err(RecoveryError::Unconfirmed);
+    }
     let observed = cortex
         .read_committed(row_id)?
         .ok_or(RecoveryError::Unconfirmed)?;
@@ -117,6 +133,9 @@ pub fn recover_direct(
         || observed.receipt_sha256 != digest
         || observed.receipt_size != receipt.canonical_json.len() as u64
     {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    if !within_window() {
         return Err(RecoveryError::Unconfirmed);
     }
     writer.append_fact(

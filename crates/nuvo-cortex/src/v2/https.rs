@@ -44,6 +44,7 @@ pub trait Exchange {
         url: Url,
         key: Option<&str>,
         body: Option<&Value>,
+        expires: OffsetDateTime,
     ) -> Result<Reply, HttpError>;
 }
 
@@ -85,11 +86,12 @@ impl Exchange for HttpsTransport {
         url: Url,
         key: Option<&str>,
         body: Option<&Value>,
+        expires: OffsetDateTime,
     ) -> Result<Reply, HttpError> {
         let mut request = self
             .client
             .request(method, url)
-            .header(ACCEPT, "application/json")
+            .header(ACCEPT, "application/json, application/problem+json")
             .header(AUTHORIZATION, self.authorization.clone());
         if let Some(key) = key {
             request = request.header("Idempotency-Key", key);
@@ -98,7 +100,14 @@ impl Exchange for HttpsTransport {
             let bytes = serde_json::to_vec(body).map_err(|_| HttpError::Protocol)?;
             request = request.header(CONTENT_TYPE, "application/json").body(bytes);
         }
-        let response = request.send().map_err(|_| HttpError::Unavailable)?;
+        let remaining = Duration::try_from(expires - OffsetDateTime::now_utc())
+            .ok()
+            .filter(|duration| !duration.is_zero())
+            .ok_or(HttpError::OutsideAdmission)?;
+        let response = request
+            .timeout(remaining.min(Duration::from_secs(30)))
+            .send()
+            .map_err(|_| HttpError::Unavailable)?;
         let status = response.status().as_u16();
         let mut body = Vec::new();
         if (200..300).contains(&status) || status == 422 {
@@ -108,7 +117,12 @@ impl Exchange for HttpsTransport {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.split(';').next())
                 .map(str::trim);
-            if (200..300).contains(&status) && media_type != Some("application/json") {
+            let expected_type = if status == 422 {
+                "application/problem+json"
+            } else {
+                "application/json"
+            };
+            if media_type != Some(expected_type) {
                 return Err(HttpError::Protocol);
             }
             response
@@ -121,6 +135,13 @@ impl Exchange for HttpsTransport {
         }
         Ok(Reply { status, body })
     }
+}
+
+#[derive(Deserialize)]
+struct WireProblem {
+    #[serde(rename = "type")]
+    kind: String,
+    status: u16,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +280,10 @@ impl<T: Exchange> CortexHttp<T> {
         Ok(url)
     }
 
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.expires.into()
+    }
+
     fn request<R: serde::de::DeserializeOwned>(
         &self,
         method: Method,
@@ -270,7 +295,13 @@ impl<T: Exchange> CortexHttp<T> {
             return Err(HttpError::OutsideAdmission);
         }
         let read = method == Method::GET;
-        let reply = self.transport.exchange(method, url, key, body)?;
+        let reply = self
+            .transport
+            .exchange(method, url, key, body, self.expires);
+        if OffsetDateTime::now_utc() >= self.expires {
+            return Err(HttpError::OutsideAdmission);
+        }
+        let reply = reply?;
         match reply.status {
             200..=299 => serde_json::from_slice(&reply.body)
                 .map(Some)
@@ -279,13 +310,12 @@ impl<T: Exchange> CortexHttp<T> {
             404 if read => Ok(None),
             409 | 412 => Err(HttpError::Conflict),
             422 => {
-                let digest = serde_json::from_slice::<Value>(&reply.body)
-                    .ok()
-                    .is_some_and(|body| body["code"] == "evidence_hash_mismatch");
-                Err(if digest {
-                    HttpError::EvidenceDigest
-                } else {
-                    HttpError::RejectedEvidence
+                let problem: WireProblem =
+                    serde_json::from_slice(&reply.body).map_err(|_| HttpError::Protocol)?;
+                Err(match (problem.status, problem.kind.as_str()) {
+                    (422, "evidence_hash_mismatch") => HttpError::EvidenceDigest,
+                    (422, "invalid_request") => HttpError::RejectedEvidence,
+                    _ => HttpError::Protocol,
                 })
             }
             408 | 429 | 500..=599 => Err(HttpError::Unavailable),

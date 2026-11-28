@@ -23,6 +23,7 @@ impl Exchange for Stub {
         url: Url,
         key: Option<&str>,
         body: Option<&Value>,
+        _: OffsetDateTime,
     ) -> Result<Reply, HttpError> {
         self.requests.borrow_mut().push((
             method,
@@ -147,21 +148,30 @@ fn evidence_refusals_are_reported_without_an_automatic_repeat() {
     let correct: [u8; 32] = Sha256::digest(&padded).into();
     let mut incorrect: [u8; 32] = Sha256::digest(&ordinary).into();
     incorrect[0] ^= 1;
-    for (bytes, digest, code, expected) in [
+    // The response body follows the Cortex 896eb903 problem+json wire struct.
+    for (bytes, digest, problem, expected) in [
         (
             &padded,
             correct,
-            "invalid_request",
+            json!({
+                "type":"invalid_request","title":"Invalid request","status":422,
+                "detail":"evidence.inline_b64: longer than its limit",
+                "fix":"Correct the request; the detail says what is wrong.","request_id":KEY,
+            }),
             HttpError::RejectedEvidence,
         ),
         (
             &ordinary,
             incorrect,
-            "evidence_hash_mismatch",
+            json!({
+                "type":"evidence_hash_mismatch","title":"Evidence hash mismatch","status":422,
+                "detail":"The digest does not match the attached bytes.",
+                "fix":"Send the SHA-256 of the exact bytes you attach.","request_id":KEY,
+            }),
             HttpError::EvidenceDigest,
         ),
     ] {
-        let mut client = client(vec![reply(422, json!({"code":code}))]);
+        let mut client = client(vec![reply(422, problem)]);
         client.claims.insert(ROW.into(), proof.clone());
         let artifact = EvidenceArtifact {
             location: EvidenceLocation::InlineBase64(STANDARD.encode(bytes)),
@@ -225,4 +235,23 @@ fn restart_ignores_matching_evidence_from_another_round() {
     let calls = client.transport.requests.borrow();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, Method::GET);
+}
+
+#[test]
+fn evidence_refusal_rejects_a_legacy_code_field_or_inconsistent_status() {
+    let client = client(vec![
+        reply(422, json!({"code":"evidence_hash_mismatch","status":422})),
+        reply(422, json!({"type":"evidence_hash_mismatch","status":400})),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(
+            client.request::<Value>(
+                Method::POST,
+                client.row_url(ROW, Some("return")).unwrap(),
+                Some(RETURN_KEY),
+                None,
+            ),
+            Err(HttpError::Protocol)
+        );
+    }
 }

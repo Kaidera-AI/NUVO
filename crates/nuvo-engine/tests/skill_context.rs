@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
@@ -25,6 +25,7 @@ const IDENTITY: &str = "01890abc-def0-7123-8abc-1234567890a9";
 struct Stub {
     calls: Rc<RefCell<Vec<Value>>>,
     fail: bool,
+    expires_on_reply: Option<Rc<Cell<bool>>>,
 }
 
 impl Provider for Stub {
@@ -38,12 +39,27 @@ impl Provider for Stub {
         if self.fail {
             return Err(Refusal::Unavailable);
         }
+        let (disposition, output) = if let Some(expired) = &self.expires_on_reply {
+            expired.set(true);
+            (
+                nuvo_provider::ResponseDisposition::Continue,
+                json!([{
+                    "type":"function_call","call_id":"write-fixture","name":"write",
+                    "arguments":json!({"path":"story.txt","text":"late"}).to_string(),
+                }]),
+            )
+        } else {
+            (
+                nuvo_provider::ResponseDisposition::Final,
+                json!([{"type":"message","content":[{"type":"output_text","text":"Done."}]}]),
+            )
+        };
         Ok(ModelResponse {
-            disposition: nuvo_provider::ResponseDisposition::Final,
+            disposition,
             wire: request.wire,
             provider: "fixture".into(),
             served_model: "served".into(),
-            output: json!([{"type":"message","content":[{"type":"output_text","text":"Done."}]}]),
+            output,
             usage: Usage {
                 input_tokens: 4,
                 output_tokens: 2,
@@ -103,6 +119,7 @@ impl Fixture {
             Stub {
                 calls: self.calls.clone(),
                 fail,
+                expires_on_reply: None,
             },
             guard,
         )
@@ -493,4 +510,97 @@ fn replacing_the_lock_and_body_together_cannot_change_the_admitted_pin() {
     );
     assert!(events(&writer, "skill_loaded").is_empty());
     assert!(f.calls.borrow().is_empty());
+}
+
+#[test]
+fn confirmed_claim_holds_when_the_window_closes_before_turn_start() {
+    let fixture = Fixture::new();
+    let timestamp = utc_now().unwrap();
+    let mut writer = Writer::acquire(
+        &fixture.journal.path().canonicalize().unwrap(),
+        json!({
+            "mode":"direct-cortex","run_id":IDENTITY,"project_id":"fixture",
+            "worker":"ivo@fixture","row_id":"01890abc-def0-7123-8abc-1234567890a1",
+            "admission_id":"admission-1","binding_generation":1,
+        }),
+        &timestamp,
+        ExclusionFilter::default(),
+    )
+    .unwrap();
+    writer
+        .append_fact(
+            "nuvo",
+            "accepted",
+            &timestamp,
+            json!({"source":"operator","profile_sha256":"01".repeat(32)}),
+        )
+        .unwrap();
+    writer
+        .append_fact(
+            "nuvo",
+            "claim_intent",
+            &timestamp,
+            json!({"idempotency_key":"01890abc-def0-7123-8abc-1234567890a2"}),
+        )
+        .unwrap();
+    writer
+        .append_fact(
+            "nuvo",
+            "claimed",
+            &timestamp,
+            json!({"cortex_round":7,"claim_incarnation":8,"claimant":"ivo@fixture"}),
+        )
+        .unwrap();
+
+    let mut engine = fixture.engine(&[], &[], false);
+    let input = RunInput {
+        profile_sha256: Some([1; 32]),
+        ..input()
+    };
+    let before_turn = Cell::new(true);
+    let outcome = engine
+        .run_in_window(&mut writer, input, &|| before_turn.replace(false))
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::Parked));
+    assert_eq!(events(&writer, "claimed").len(), 1);
+    assert!(events(&writer, "turn_started").is_empty());
+    assert!(events(&writer, "run_terminal").is_empty());
+    assert!(fixture.calls.borrow().is_empty());
+    assert_eq!(
+        events(&writer, "run_status_changed")[0]["data"]["phase"],
+        "held"
+    );
+}
+
+#[test]
+fn response_after_window_closes_cannot_start_a_tool_or_complete_the_run() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.writer();
+    let destination = fixture.root.join("story.txt");
+    fs::write(&destination, b"original").unwrap();
+    let expired = Rc::new(Cell::new(false));
+    let guard = WorkspaceGuard::open(&fixture.root, &[], &[Rule::File("story.txt")], &[]).unwrap();
+    let mut engine = NativeEngine::new(
+        Stub {
+            calls: fixture.calls.clone(),
+            fail: false,
+            expires_on_reply: Some(expired.clone()),
+        },
+        guard,
+    );
+
+    let outcome = engine
+        .run_in_window(&mut writer, input(), &|| !expired.get())
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::Parked));
+    assert_eq!(events(&writer, "turn_started").len(), 1);
+    assert_eq!(fixture.calls.borrow().len(), 1);
+    assert!(events(&writer, "effect_intent").is_empty());
+    assert!(events(&writer, "run_terminal").is_empty());
+    assert!(events(&writer, "receipt_sealed").is_empty());
+    assert_eq!(fs::read(destination).unwrap(), b"original");
+    assert_eq!(
+        events(&writer, "run_status_changed")[0]["data"]["phase"],
+        "held"
+    );
 }

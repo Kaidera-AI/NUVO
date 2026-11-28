@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 pub use recovery::{
     CommittedEvidence, EvidenceReader, IntegratedTerminal, RecoveryError, recover_direct,
-    recover_integrated,
+    recover_direct_in_window, recover_integrated,
 };
 
 pub struct SealedReceipt {
@@ -163,6 +163,21 @@ pub fn finish(
     outcome: &str,
     elapsed_ms: u64,
 ) -> Result<SealedReceipt, ReceiptError> {
+    finish_in_window(writer, timestamp, outcome, elapsed_ms, &|| true)?
+        .ok_or(ReceiptError::TerminalEvidence)
+}
+
+/// Finish only while the caller's admission remains open.
+pub fn finish_in_window(
+    writer: &mut Writer,
+    timestamp: &str,
+    outcome: &str,
+    elapsed_ms: u64,
+    within_window: &dyn Fn() -> bool,
+) -> Result<Option<SealedReceipt>, ReceiptError> {
+    if !within_window() {
+        return Ok(None);
+    }
     writer.ensure_healthy()?;
     if writer
         .events()
@@ -180,6 +195,13 @@ pub fn finish(
     }));
     validate_records(&proposed, writer.filter())?;
     project::project(&proposed, writer.filter())?;
+    if !within_window() {
+        return Ok(None);
+    }
     writer.append_fact("nuvo", "run_terminal", timestamp, data)?;
-    seal(writer, timestamp)
+    if !within_window() {
+        return Ok(None);
+    }
+    let receipt = seal(writer, timestamp)?;
+    Ok(within_window().then_some(receipt))
 }

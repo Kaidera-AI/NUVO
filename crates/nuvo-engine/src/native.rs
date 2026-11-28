@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Instant};
 use nuvo_guard::WorkspaceGuard;
 use nuvo_journal::{JournalError, Writer};
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
-use nuvo_receipt::{ReceiptError, SealedReceipt, finish};
+use nuvo_receipt::{ReceiptError, SealedReceipt, finish_in_window};
 use nuvo_secrets::Sink;
 use nuvo_skills::{LoadedSkill, SkillRoot};
 use serde_json::{Value, json};
@@ -77,7 +77,16 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: RunInput<'_>,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, None)
+        self.run_in_window(writer, input, &|| true)
+    }
+
+    pub fn run_in_window(
+        &mut self,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        within_window: &dyn Fn() -> bool,
+    ) -> Result<RunOutcome, EngineError> {
+        self.run_task(writer, input, None, within_window)
     }
 
     /// The admission must supply the trusted root, lock digest and named slug.
@@ -89,7 +98,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         trusted_root: Option<SkillRoot<'_>>,
         slug: &str,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, Some((trusted_root, slug)))
+        self.run_task(writer, input, Some((trusted_root, slug)), &|| true)
     }
 
     fn run_task(
@@ -97,9 +106,12 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: RunInput<'_>,
         skill: Option<(Option<SkillRoot<'_>>, &str)>,
+        within_window: &dyn Fn() -> bool,
     ) -> Result<RunOutcome, EngineError> {
         let run_started = Instant::now();
-        prepare(writer, &input)?;
+        if !within_window() || !prepare(writer, &input, within_window)? {
+            return hold(writer, json!({"code":"work_held","stage":"turn"}));
+        }
         let (pin, body) = if let Some((root, slug)) = skill {
             match nuvo_skills::load(self.gateway.guard(), root, slug, writer.filter()) {
                 Ok(LoadedSkill { sha256, body }) => {
@@ -122,6 +134,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                         refusal.contract_code(),
                         "skill",
                         run_started,
+                        within_window,
                     );
                 }
             }
@@ -131,7 +144,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
 
         let outcome = {
             let mut conversation = Conversation::new(input.wire, input.task, body);
-            self.drive(writer, &input, &mut conversation)
+            self.drive(writer, &input, &mut conversation, within_window)
         };
         if let Some((slug, sha256)) = pin {
             let reason = match &outcome {
@@ -142,16 +155,29 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             record_skill_drop(writer, input.task_id, slug, &sha256, reason)?;
         }
 
-        match outcome? {
-            TurnResult::Completed => Ok(RunOutcome::Completed(finish(
+        let outcome = outcome?;
+        if !within_window() && !matches!(&outcome, TurnResult::Parked(_, _)) {
+            return park(writer, input.turn_id, "work_held", "turn");
+        }
+        match outcome {
+            TurnResult::Completed => match finish_in_window(
                 writer,
                 &utc_now()?,
                 "completed",
                 elapsed_ms(run_started),
-            )?)),
-            TurnResult::Failed(code, stage) => {
-                failed(writer, input.turn_id, code, stage, run_started)
-            }
+                within_window,
+            )? {
+                Some(receipt) => Ok(RunOutcome::Completed(receipt)),
+                None => park(writer, input.turn_id, "work_held", "turn"),
+            },
+            TurnResult::Failed(code, stage) => failed(
+                writer,
+                input.turn_id,
+                code,
+                stage,
+                run_started,
+                within_window,
+            ),
             TurnResult::Parked(code, stage) => park(writer, input.turn_id, code, stage),
         }
     }
@@ -161,19 +187,24 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: &RunInput<'_>,
         conversation: &mut Conversation,
+        within_window: &dyn Fn() -> bool,
     ) -> Result<TurnResult, EngineError> {
         let mut call_no = 0;
         for index in 1..=MAX_MODEL_CALLS {
             let model_call_id = format!("model-{index}");
             let req = conversation.request();
             let call_started = Instant::now();
-            let response = match self.gateway.model(writer, input, &req) {
-                Ok(response) => response,
+            let response = match self.gateway.model(writer, input, &req, within_window) {
+                Ok(Some(response)) => response,
+                Ok(None) => return Ok(TurnResult::Parked("work_held", "provider")),
                 Err(JournalError::Filter(_)) => {
                     return Ok(TurnResult::Parked("provider_protocol", "provider"));
                 }
                 Err(error) => return Err(error.into()),
             };
+            if !within_window() {
+                return Ok(TurnResult::Parked("work_held", "provider"));
+            }
             let elapsed = elapsed_ms(call_started);
             let response = match response {
                 Ok(response) => response,
@@ -257,10 +288,15 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
 
             for call in calls {
                 call_no += 1;
-                match self
-                    .gateway
-                    .tool(writer, input.turn_id, call_no, &utc_now()?, call)?
-                {
+                match self.gateway.tool(
+                    writer,
+                    input.turn_id,
+                    call_no,
+                    &utc_now()?,
+                    call,
+                    within_window,
+                )? {
+                    ToolStep::WindowClosed => return Ok(TurnResult::Parked("work_held", "tool")),
                     ToolStep::Uncertain => {
                         return Ok(TurnResult::Parked("effect_uncertain", "tool"));
                     }
@@ -288,7 +324,11 @@ enum TurnResult {
     Parked(&'static str, &'static str),
 }
 
-fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError> {
+fn prepare(
+    writer: &mut Writer,
+    input: &RunInput<'_>,
+    within_window: &dyn Fn() -> bool,
+) -> Result<bool, EngineError> {
     writer.ensure_healthy()?;
     if writer.events().iter().any(|record| {
         matches!(
@@ -392,6 +432,9 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
             json!({"kind":"task","input_id":input.task_id,"sha256":sha}),
         )?;
     }
+    if !within_window() {
+        return Ok(false);
+    }
     record(
         writer,
         "turn_started",
@@ -400,7 +443,7 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
             "chosen_model":{"wire":input.wire.as_str(),"provider":input.provider,"model":input.requested_model},
         }),
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn reconcile_skill_drops(writer: &mut Writer) -> Result<(), EngineError> {
@@ -471,14 +514,19 @@ fn failed(
     code: &str,
     stage: &str,
     start: Instant,
+    within_window: &dyn Fn() -> bool,
 ) -> Result<RunOutcome, EngineError> {
     record(writer, "refused", refusal(turn, code, stage))?;
-    Ok(RunOutcome::Failed(finish(
+    match finish_in_window(
         writer,
         &utc_now()?,
         "failed",
         elapsed_ms(start),
-    )?))
+        within_window,
+    )? {
+        Some(receipt) => Ok(RunOutcome::Failed(receipt)),
+        None => park(writer, turn, "work_held", "turn"),
+    }
 }
 
 fn park(
@@ -487,7 +535,10 @@ fn park(
     code: &str,
     stage: &str,
 ) -> Result<RunOutcome, EngineError> {
-    let reason = refusal(turn, code, stage);
+    hold(writer, refusal(turn, code, stage))
+}
+
+fn hold(writer: &mut Writer, reason: Value) -> Result<RunOutcome, EngineError> {
     record(writer, "refused", reason.clone())?;
     record(
         writer,

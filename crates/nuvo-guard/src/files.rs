@@ -3,7 +3,7 @@
 
 use std::{
     fs::{File, Metadata},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
     sync::Arc,
@@ -54,6 +54,11 @@ impl Effect {
 /// The engine binds these calls to its current lease, turn and effect key.
 /// A successful commitment precedes every operation that can change bytes.
 pub trait EffectGate {
+    /// Recheck the authority immediately before a workspace mutation.
+    fn effect_allowed(&self) -> bool {
+        true
+    }
+
     /// Screen private bytes without admitting them as a read or writing evidence.
     fn screen_write(&mut self, previous: Option<&[u8]>, next: &[u8]) -> bool;
     fn commit_effect(&mut self, effect: &Effect) -> bool;
@@ -330,17 +335,20 @@ impl<'a> PinnedFile<'a> {
         Ok(Self { call, parent, file })
     }
 
-    fn create(&mut self) -> Result<()> {
+    fn create(&mut self, effect_allowed: &dyn Fn() -> bool) -> Result<()> {
         let name = self
             .call
             .path
             .parts()
             .last()
             .ok_or(GuardRefusal::PathEscape)?;
+        if !effect_allowed() {
+            return Err(GuardRefusal::EffectNotAuthorized);
+        }
         let file = self.exclusive_create(name)?;
         self.file = Some(file);
         if self.revalidate().is_err() {
-            self.rollback_empty_creation(name)?;
+            self.rollback_empty_creation(name, effect_allowed)?;
             return Err(GuardRefusal::PathChanged);
         }
         Ok(())
@@ -386,16 +394,16 @@ impl<'a> PinnedFile<'a> {
         Err(GuardRefusal::GuardDenied)
     }
 
-    fn rollback_empty_creation(&self, name: &str) -> Result<()> {
+    fn rollback_empty_creation(&self, name: &str, effect_allowed: &dyn Fn() -> bool) -> Result<()> {
         let file = self.file.as_ref().ok_or(GuardRefusal::EffectUncertain)?;
-        if unlink_empty_creation(&self.parent, name, file)? {
+        if unlink_empty_creation(&self.parent, name, file, effect_allowed)? {
             return Ok(());
         }
         // Linux creation resolves from the workspace root. A replacement
         // parent may contain the new inode, so check that descriptor as well.
         #[cfg(target_os = "linux")]
         if let Ok((parent, _)) = self.call.workspace.parent(&self.call.path)
-            && unlink_empty_creation(&parent, name, file)?
+            && unlink_empty_creation(&parent, name, file, effect_allowed)?
         {
             return Ok(());
         }
@@ -439,7 +447,12 @@ impl<'a> PinnedFile<'a> {
     }
 }
 
-fn unlink_empty_creation(parent: &File, name: &str, created: &File) -> Result<bool> {
+fn unlink_empty_creation(
+    parent: &File,
+    name: &str,
+    created: &File,
+    effect_allowed: &dyn Fn() -> bool,
+) -> Result<bool> {
     let uncertain = |_| GuardRefusal::EffectUncertain;
     let original = created.metadata().map_err(uncertain)?;
     if original.nlink() == 0 {
@@ -461,6 +474,9 @@ fn unlink_empty_creation(parent: &File, name: &str, created: &File) -> Result<bo
         return Ok(false);
     }
     if stamp(&created.metadata().map_err(uncertain)?) != stamp(&original) {
+        return Err(GuardRefusal::EffectUncertain);
+    }
+    if !effect_allowed() {
         return Err(GuardRefusal::EffectUncertain);
     }
     fs::unlinkat(parent, name, fs::AtFlags::empty()).map_err(|_| GuardRefusal::EffectUncertain)?;
@@ -593,7 +609,7 @@ impl PreparedWrite<'_> {
             self.target.revalidate()?;
             return Ok(effect);
         }
-        if !journal.commit_effect(&effect) {
+        if !journal.effect_allowed() || !journal.commit_effect(&effect) {
             return Err(GuardRefusal::EffectNotAuthorized);
         }
         self.target.revalidate()?;
@@ -604,7 +620,7 @@ impl PreparedWrite<'_> {
 
         let created = self.target.file.is_none();
         if created {
-            self.target.create()?;
+            self.target.create(&|| journal.effect_allowed())?;
         } else {
             self.target
                 .revalidate()
@@ -619,9 +635,28 @@ impl PreparedWrite<'_> {
         writer
             .seek(SeekFrom::Start(0))
             .map_err(|_| GuardRefusal::EffectUncertain)?;
-        writer
-            .write_all(bytes)
-            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        if !journal.effect_allowed() {
+            return Err(if created {
+                GuardRefusal::EffectUncertain
+            } else {
+                GuardRefusal::EffectNotAuthorized
+            });
+        }
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            if !journal.effect_allowed() {
+                return Err(GuardRefusal::EffectUncertain);
+            }
+            match writer.write(remaining) {
+                Ok(0) => return Err(GuardRefusal::EffectUncertain),
+                Ok(written) => remaining = &remaining[written..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Err(GuardRefusal::EffectUncertain),
+            }
+        }
+        if !journal.effect_allowed() {
+            return Err(GuardRefusal::EffectUncertain);
+        }
         file.set_len(bytes.len() as u64)
             .map_err(|_| GuardRefusal::EffectUncertain)?;
         file.sync_all().map_err(|_| GuardRefusal::EffectUncertain)?;
@@ -640,7 +675,7 @@ impl PreparedWrite<'_> {
         self.target
             .revalidate()
             .map_err(|_| GuardRefusal::EffectUncertain)?;
-        if !journal.confirm_effect(&effect) {
+        if !journal.effect_allowed() || !journal.confirm_effect(&effect) {
             return Err(GuardRefusal::EffectUncertain);
         }
         Ok(effect)
@@ -711,7 +746,7 @@ mod tests {
             parent: open_root(&root.join("spare"), &[]).unwrap(),
             file: None,
         };
-        assert_eq!(target.create(), Err(GuardRefusal::PathChanged));
+        assert_eq!(target.create(&|| true), Err(GuardRefusal::PathChanged));
         assert!(!root.join("admitted/fixture.txt").exists());
         assert!(!root.join("spare/fixture.txt").exists());
     }
@@ -724,7 +759,7 @@ mod tests {
         let created = File::create(root.join("created")).unwrap();
         std_fs::write(root.join("unrelated"), b"unrelated fixture").unwrap();
         assert_eq!(
-            unlink_empty_creation(&parent, "unrelated", &created),
+            unlink_empty_creation(&parent, "unrelated", &created, &|| true),
             Ok(false)
         );
         assert_eq!(
@@ -734,7 +769,7 @@ mod tests {
 
         std_fs::write(root.join("created"), b"changed fixture").unwrap();
         assert_eq!(
-            unlink_empty_creation(&parent, "created", &created),
+            unlink_empty_creation(&parent, "created", &created, &|| true),
             Err(GuardRefusal::EffectUncertain),
         );
         assert_eq!(

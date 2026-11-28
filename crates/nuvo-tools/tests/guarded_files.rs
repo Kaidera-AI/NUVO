@@ -18,6 +18,7 @@ struct Proof {
     confirmations: usize,
     omit_input: bool,
     refuse_intent: bool,
+    expire_after_intent: bool,
     refuse_screening: bool,
     blocked_replacement: Option<Vec<u8>>,
     replace_input: bool,
@@ -25,6 +26,10 @@ struct Proof {
 }
 
 impl EffectGate for Proof {
+    fn effect_allowed(&self) -> bool {
+        !self.expire_after_intent || self.intents == 0
+    }
+
     fn screen_write(&mut self, _: Option<&[u8]>, next: &[u8]) -> bool {
         !self.refuse_screening && self.blocked_replacement.as_deref() != Some(next)
     }
@@ -454,4 +459,33 @@ fn assembled_edit_is_screened_before_intent() {
     );
     let proof = tools.into_evidence();
     assert_eq!((proof.intents, proof.confirmations), (0, 0));
+}
+
+#[test]
+fn expiry_after_intent_prevents_creating_or_overwriting_a_file() {
+    let (_temp, root) = fixture();
+    fs::write(root.join("existing"), b"original").unwrap();
+    let guard = scoped(&root, &[], &[Rule::File("existing"), Rule::File("new")]);
+    for path in ["existing", "new"] {
+        let mut tools = Tools::new(Proof {
+            expire_after_intent: true,
+            ..Proof::default()
+        });
+        let result = tools.run(
+            &guard,
+            path,
+            Tool::Write {
+                bytes: b"late".to_vec(),
+            },
+        );
+        assert_eq!(
+            result,
+            Err(FileToolError::Guard(GuardRefusal::EffectNotAuthorized))
+        );
+        let evidence = tools.into_evidence();
+        assert_eq!(evidence.intents, 1);
+        assert_eq!(evidence.confirmations, 0);
+    }
+    assert_eq!(fs::read(root.join("existing")).unwrap(), b"original");
+    assert!(!root.join("new").exists());
 }

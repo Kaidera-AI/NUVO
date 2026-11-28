@@ -7,6 +7,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -23,7 +24,7 @@ use nuvo_loop::{
 };
 use nuvo_provider::{ModelResponse, Provider, Refusal};
 use nuvo_receipt::{
-    CommittedEvidence, EvidenceReader, RecoveryError, SealedReceipt, recover_direct, seal,
+    CommittedEvidence, EvidenceReader, RecoveryError, SealedReceipt, recover_direct_in_window, seal,
 };
 use nuvo_secrets::{ExclusionFilter, Sink};
 use rustix::{
@@ -60,6 +61,7 @@ pub(super) struct Driver<'a, P> {
     admission: &'a Admission,
     filter: ExclusionFilter,
     selection: Selection<'a>,
+    deadline: SystemTime,
     current: Option<(Writer, String)>,
     newline: bool,
 }
@@ -72,6 +74,7 @@ impl<'a, P: Provider<Response = ModelResponse, Error = Refusal>> Driver<'a, P> {
         admission: &'a Admission,
         filter: ExclusionFilter,
         selection: Selection<'a>,
+        deadline: SystemTime,
     ) -> Self {
         Self {
             engine: NativeEngine::new(provider, guard.clone()),
@@ -80,6 +83,7 @@ impl<'a, P: Provider<Response = ModelResponse, Error = Refusal>> Driver<'a, P> {
             admission,
             filter,
             selection,
+            deadline,
             current: None,
             newline: false,
         }
@@ -140,6 +144,7 @@ impl<'a, P: Provider<Response = ModelResponse, Error = Refusal>> Driver<'a, P> {
 
     fn reserve(&self, row: &str, run_id: &str) -> Result<(), RunError> {
         let name = format!("row-{row}.run");
+        check_window(self.deadline)?;
         let fd = fs::openat(
             &self.root,
             name.as_str(),
@@ -159,6 +164,7 @@ impl<'a, P: Provider<Response = ModelResponse, Error = Refusal>> Driver<'a, P> {
         row: &str,
         client: &CortexHttp,
     ) -> Result<Option<(SealedReceipt, bool)>, RunError> {
+        check_window(self.deadline)?;
         let Some(run) = self.run_for(row)? else {
             return Ok(None);
         };
@@ -188,8 +194,13 @@ impl<'a, P: Provider<Response = ModelResponse, Error = Refusal>> Driver<'a, P> {
                 .ok_or(RunError::Held)?,
         };
         let recorded = writer.events().iter().any(|e| e["event"] == "returned");
-        let receipt = recover_direct(&mut writer, &now()?, &mut Readback { client, claim })
-            .map_err(|_| RunError::Held)?;
+        let receipt = recover_direct_in_window(
+            &mut writer,
+            &now()?,
+            &mut Readback { client, claim },
+            &|| SystemTime::now() < self.deadline,
+        )
+        .map_err(|_| RunError::Held)?;
         Ok(Some((receipt, recorded)))
     }
 }
@@ -199,6 +210,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
 
     fn prepare_claim(&mut self, row: &ScopedRow) -> Result<PreparedClaim, RunError> {
         self.current.take();
+        check_window(self.deadline)?;
         let row = &row.row.id;
         let path = self
             .admission
@@ -241,9 +253,10 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
         let proof = json!({"cortex_round":claim.round,"claim_incarnation":claim.incarnation,
                            "claimant":self.admission.worker});
         record(writer, "claimed", proof.clone())?;
+        let deadline = self.deadline;
         let result = self
             .engine
-            .run(
+            .run_in_window(
                 writer,
                 RunInput {
                     task_id: "task-1",
@@ -254,12 +267,14 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
                     requested_model: self.selection.model,
                     profile_sha256: self.selection.profile,
                 },
+                &|| SystemTime::now() < deadline,
             )
             .map_err(|_| RunError::Held)?;
         let RunOutcome::Completed(receipt) = result else {
             return Err(RunError::Held);
         };
         let key = Uuid::now_v7().to_string();
+        check_window(self.deadline)?;
         record(
             writer,
             "return_intent",
@@ -279,6 +294,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
     }
 
     fn record_confirmed(&mut self, claim: &Claim, proof: &ReceiptProof) -> Result<(), RunError> {
+        check_window(self.deadline)?;
         let (writer, _) = self.current.as_mut().ok_or(RunError::Held)?;
         record(
             writer,
@@ -287,7 +303,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
                 "cortex_round":claim.round,"claim_incarnation":claim.incarnation,"receipt_sha256":hex(proof.sha256),
             }),
         )?;
+        check_window(self.deadline)?;
         let receipt = seal(writer, &now()?).map_err(|_| RunError::Held)?;
+        check_window(self.deadline)?;
         output(&receipt, self.newline)
     }
 }
@@ -334,7 +352,9 @@ pub(super) fn run<P: Provider<Response = ModelResponse, Error = Refusal>>(
                 return Err(RunError::Authority);
             }
             if let Some((receipt, _)) = driver.recover(row, &client)? {
+                check_window(driver.deadline)?;
                 output(&receipt, false)?;
+                check_window(driver.deadline)?;
                 return Ok(0);
             }
             Some(row.clone())
@@ -342,6 +362,7 @@ pub(super) fn run<P: Provider<Response = ModelResponse, Error = Refusal>>(
         DirectRequest::Next => {
             for row in driver.admission.act_tasks.keys() {
                 if let Some((receipt, false)) = driver.recover(row, &client)? {
+                    check_window(driver.deadline)?;
                     output(&receipt, true)?;
                 }
             }
@@ -349,6 +370,7 @@ pub(super) fn run<P: Provider<Response = ModelResponse, Error = Refusal>>(
         }
     };
     driver.newline = exact.is_none();
+    let deadline = driver.deadline;
     let mut direct = DirectLoop::new(ScopedCortex::new(scope, client), driver);
     loop {
         let next = exact
@@ -357,9 +379,18 @@ pub(super) fn run<P: Provider<Response = ModelResponse, Error = Refusal>>(
         let result = direct
             .run_once(RunMode::DirectCortex, next)
             .map_err(|_| RunError::Held)?;
+        check_window(deadline)?;
         if exact.is_some() || matches!(result, LoopOutcome::Idle) {
             return Ok(0);
         }
+    }
+}
+
+fn check_window(deadline: SystemTime) -> Result<(), RunError> {
+    if SystemTime::now() < deadline {
+        Ok(())
+    } else {
+        Err(RunError::Held)
     }
 }
 
