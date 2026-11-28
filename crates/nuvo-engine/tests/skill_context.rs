@@ -67,7 +67,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let journal = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
         Self {

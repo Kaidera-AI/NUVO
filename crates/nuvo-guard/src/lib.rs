@@ -86,6 +86,11 @@ pub struct AuthorizedCall {
 }
 
 impl WorkspaceGuard {
+    /// Open the workspace and check its ancestry before creating any run state.
+    pub fn open_workspace_directory(root: &Path) -> Result<File, GuardRefusal> {
+        files::open_root(root, &[])
+    }
+
     /// The caller loads these rules from the authenticated admission or
     /// owner-only profile. Any private paths under the workspace, including the
     /// active token and other harness homes, belong in `protected`.
@@ -95,7 +100,7 @@ impl WorkspaceGuard {
         write: &[Rule<'_>],
         protected: &[Rule<'_>],
     ) -> Result<Self, GuardRefusal> {
-        let root_handle = files::open_root(root, &[])?;
+        let root_handle = Self::open_workspace_directory(root)?;
         Self::from_directory(root, root_handle, read, write, protected, Vec::new())
     }
 

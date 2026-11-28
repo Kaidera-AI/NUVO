@@ -47,7 +47,8 @@ const PROFILE: [u8; 32] = [0; 32];
 const PROFILE_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 pub(super) fn execute(root: &Path, mode: Mode, cut: bool) -> Result<u8, RunError> {
-    let meta = fs::symlink_metadata(root).map_err(|_| RunError::Config)?;
+    let workspace = WorkspaceGuard::open_workspace_directory(root).map_err(RunError::Workspace)?;
+    let meta = workspace.metadata().map_err(|_| RunError::Config)?;
     if !meta.is_dir() || meta.uid() != geteuid().as_raw() || meta.permissions().mode() & 0o077 != 0
     {
         return Err(RunError::Config);

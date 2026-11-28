@@ -77,13 +77,17 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
     let bytes = read_private(&config, MAX_CONFIG)?;
     let profile: Profile = serde_json::from_value(parse_unique(&bytes).ok_or(RunError::Config)?)
         .map_err(|_| RunError::Config)?;
-    if profile.schema_version != 1 || profile.workspace == profile.journal_root {
+    if profile.schema_version != 1
+        || profile.workspace == Path::new("/")
+        || profile.workspace == profile.journal_root
+    {
         return Err(RunError::Config);
     }
     if !nuvo_provider::is_chosen_model_id(&profile.requested_model) {
         return Err(RunError::Config);
     }
-    let workspace = open_absolute(&profile.workspace, true, false)?;
+    let workspace = WorkspaceGuard::open_workspace_directory(&profile.workspace)
+        .map_err(RunError::Workspace)?;
     let journal = private_journal(&profile.journal_root)?;
     let catalogue_bytes =
         serde_json::to_vec(&profile.provider_catalogue).map_err(|_| RunError::Config)?;

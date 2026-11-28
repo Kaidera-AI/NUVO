@@ -10,7 +10,7 @@ use std::{
 };
 
 use nuvo_engine::{NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
-use nuvo_guard::{FileOperation, Guard, Request, WorkspaceGuard};
+use nuvo_guard::{FileOperation, Guard, GuardRefusal, Request, WorkspaceGuard};
 use nuvo_journal::Writer;
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
 use nuvo_receipt::SealedReceipt;
@@ -44,6 +44,7 @@ enum RunError {
     Config,
     Contract,
     Authority,
+    Workspace(GuardRefusal),
     Execution,
     Held,
 }
@@ -55,6 +56,7 @@ impl RunError {
             Self::Config => (3, "invalid_run_profile"),
             Self::Contract => (3, "cortex_contract_missing"),
             Self::Authority => (3, "authority_missing"),
+            Self::Workspace(refusal) => (3, refusal.contract_code()),
             Self::Execution => (1, "run_failed"),
             Self::Held => (4, "work_held"),
         };

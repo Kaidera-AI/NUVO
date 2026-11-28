@@ -63,7 +63,7 @@ impl Evidence for Proof {
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let root = directory.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
     (directory, root)

@@ -37,7 +37,7 @@ fn journal(root: &Path) -> Vec<Value> {
 
 #[test]
 fn binary_routes_provider_tool_and_final_turn_through_verified_evidence() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let result = run(root.path(), "read");
     assert!(result.status.success(), "{:?}", result.status.code());
     let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -77,7 +77,7 @@ fn binary_routes_provider_tool_and_final_turn_through_verified_evidence() {
 #[test]
 fn unrecordable_served_name_parks_before_a_tool_or_seal() {
     for scenario in ["bad-model", "filtered-model"] {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let result = run(root.path(), scenario);
         assert_eq!(result.status.code(), Some(4));
         assert!(result.stdout.is_empty());
@@ -99,7 +99,7 @@ fn unrecordable_served_name_parks_before_a_tool_or_seal() {
 
 #[test]
 fn binary_records_denial_without_releasing_file_contents() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let result = run(root.path(), "denied");
     assert!(result.status.success());
     let records = journal(root.path());
@@ -118,7 +118,7 @@ fn binary_records_denial_without_releasing_file_contents() {
 
 #[test]
 fn binary_seals_the_confirmed_write_only_after_the_effect_intent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let result = run(root.path(), "write");
     assert!(result.status.success());
     assert_eq!(

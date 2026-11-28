@@ -65,6 +65,7 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Ex
 }
 
 fn execute(root: &Path, scenario: Scenario) -> Result<RunOutcome, ()> {
+    WorkspaceGuard::open_workspace_directory(root).map_err(|_| ())?;
     let state = root.join("state");
     DirBuilder::new()
         .mode(0o700)

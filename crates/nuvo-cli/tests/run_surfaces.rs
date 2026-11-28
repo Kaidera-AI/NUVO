@@ -15,7 +15,7 @@ const ROW: &str = "01890abc-def0-7123-8abc-000000000001";
 fn root() -> tempfile::TempDir {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
         .unwrap()
 }
 
@@ -145,4 +145,38 @@ fn incompatible_chosen_model_is_refused_before_creating_run_state() {
     assert_eq!(result.status.code(), Some(3));
     assert_eq!(result.stderr, b"invalid_run_profile\n");
     assert!(!state.exists());
+}
+
+#[test]
+fn standalone_refuses_an_untrusted_parent_before_creating_the_journal() {
+    let scratch = root();
+    let local = scratch.path().canonicalize().unwrap();
+    let parent = local.join("parent");
+    let workspace = parent.join("workspace");
+    let journal = local.join("journal");
+    let profile = local.join("profile.json");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o770)).unwrap();
+    fs::write(
+        &profile,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1, "workspace": workspace, "journal_root": journal,
+            "provider_catalogue": {}, "slot": "fixture", "requested_model": "fixture",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_nuvo"))
+        .arg("run")
+        .arg("--config")
+        .arg(&profile)
+        .args(["--task", "task.txt"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stderr, b"guard_denied\n");
+    assert!(!journal.exists());
 }

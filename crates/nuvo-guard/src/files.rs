@@ -12,6 +12,7 @@ use std::{
 use rustix::{
     fs::{self, Dir, Mode, OFlags},
     io::Errno,
+    process::geteuid,
 };
 use sha2::{Digest, Sha256};
 
@@ -120,22 +121,31 @@ fn exclude_private(file: &File, private: &[File]) -> Result<()> {
     Ok(())
 }
 
+fn check_directory_owner_mode(owner: u32, mode: u32, worker: u32) -> Result<()> {
+    if (owner != 0 && owner != worker) || mode & 0o022 != 0 {
+        return Err(GuardRefusal::GuardDenied);
+    }
+    Ok(())
+}
+
 pub(crate) fn open_root(path: &Path, private: &[File]) -> Result<File> {
     let mut components = path.components();
     if components.next() != Some(Component::RootDir) {
         return Err(GuardRefusal::PathEscape);
     }
+    let worker = geteuid().as_raw();
     let mut directory = File::from(fs::open("/", dir_flags(), Mode::empty()).map_err(map_open)?);
+    let info = metadata(&directory)?;
+    check_directory_owner_mode(info.uid(), info.mode(), worker)?;
     exclude_private(&directory, private)?;
     for part in components {
         let Component::Normal(name) = part else {
             return Err(GuardRefusal::PathEscape);
         };
         directory = open_directory(&directory, Path::new(name))?;
+        let info = metadata(&directory)?;
+        check_directory_owner_mode(info.uid(), info.mode(), worker)?;
         exclude_private(&directory, private)?;
-    }
-    if !metadata(&directory)?.is_dir() {
-        return Err(GuardRefusal::PathEscape);
     }
     Ok(directory)
 }
@@ -641,11 +651,49 @@ impl PreparedWrite<'_> {
 mod tests {
     use super::*;
     use crate::{Guard, Request, Rule};
-    use std::fs as std_fs;
+    use std::{fs as std_fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn refuses_writable_workspace_ancestors_including_sticky_parents() {
+        for mode in [0o770, 0o707, 0o1777] {
+            let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+            let parent = scratch.path().canonicalize().unwrap().join("parent");
+            let root = parent.join("workspace");
+            std_fs::create_dir(&parent).unwrap();
+            std_fs::create_dir(&root).unwrap();
+            std_fs::set_permissions(&parent, std_fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(
+                    WorkspaceGuard::open(&root, &[], &[Rule::Tree(".")], &[]),
+                    Err(GuardRefusal::GuardDenied)
+                ),
+                "mode {mode:o}"
+            );
+            assert_eq!(std_fs::read_dir(&root).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn permits_root_and_worker_ownership_and_refuses_another_users_parent() {
+        assert_eq!(check_directory_owner_mode(1000, 0o755, 1000), Ok(()));
+        assert_eq!(check_directory_owner_mode(0, 0o755, 1000), Ok(()));
+        assert_eq!(
+            check_directory_owner_mode(1001, 0o755, 1000),
+            Err(GuardRefusal::GuardDenied),
+        );
+    }
+
+    #[test]
+    fn trusted_workspace_ancestry_passes_the_descriptor_walk() {
+        let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = scratch.path().canonicalize().unwrap().join("workspace");
+        std_fs::create_dir(&root).unwrap();
+        assert!(WorkspaceGuard::open(&root, &[], &[Rule::Tree(".")], &[]).is_ok());
+    }
 
     #[test]
     fn creation_with_a_different_parent_is_refused_and_empty_entry_is_rolled_back() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let root = scratch.path().canonicalize().unwrap();
         std_fs::create_dir(root.join("admitted")).unwrap();
         std_fs::create_dir(root.join("spare")).unwrap();
@@ -670,7 +718,7 @@ mod tests {
 
     #[test]
     fn rollback_refuses_unrelated_or_modified_entries() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let parent = open_root(&root).unwrap();
         let created = File::create(root.join("created")).unwrap();
