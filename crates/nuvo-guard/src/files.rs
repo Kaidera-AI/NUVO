@@ -320,6 +320,78 @@ impl<'a> PinnedFile<'a> {
         Ok(Self { call, parent, file })
     }
 
+    fn create(&mut self) -> Result<()> {
+        let name = self
+            .call
+            .path
+            .parts()
+            .last()
+            .ok_or(GuardRefusal::PathEscape)?;
+        let file = self.exclusive_create(name)?;
+        self.file = Some(file);
+        if self.revalidate().is_err() {
+            self.rollback_empty_creation(name)?;
+            return Err(GuardRefusal::PathChanged);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn exclusive_create(&self, _name: &str) -> Result<File> {
+        let resolve =
+            fs::ResolveFlags::BENEATH | fs::ResolveFlags::NO_SYMLINKS | fs::ResolveFlags::NO_XDEV;
+        fs::openat2(
+            &self.call.workspace.root,
+            self.call.path.as_str(),
+            file_flags(OFlags::RDWR) | OFlags::CREATE | OFlags::EXCL,
+            Mode::RUSR | Mode::WUSR,
+            resolve,
+        )
+        .map(File::from)
+        .map_err(|error| match error {
+            Errno::EXIST | Errno::AGAIN => GuardRefusal::PathChanged,
+            Errno::XDEV => GuardRefusal::PathEscape,
+            Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP => GuardRefusal::GuardDenied,
+            _ => map_open(error),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exclusive_create(&self, name: &str) -> Result<File> {
+        fs::openat(
+            &self.parent,
+            name,
+            file_flags(OFlags::RDWR) | OFlags::CREATE | OFlags::EXCL,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map(File::from)
+        .map_err(|error| match error {
+            Errno::EXIST => GuardRefusal::PathChanged,
+            _ => map_open(error),
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn exclusive_create(&self, _name: &str) -> Result<File> {
+        Err(GuardRefusal::GuardDenied)
+    }
+
+    fn rollback_empty_creation(&self, name: &str) -> Result<()> {
+        let file = self.file.as_ref().ok_or(GuardRefusal::EffectUncertain)?;
+        if unlink_empty_creation(&self.parent, name, file)? {
+            return Ok(());
+        }
+        // Linux creation resolves from the workspace root. A replacement
+        // parent may contain the new inode, so check that descriptor as well.
+        #[cfg(target_os = "linux")]
+        if let Ok((parent, _)) = self.call.workspace.parent(&self.call.path)
+            && unlink_empty_creation(&parent, name, file)?
+        {
+            return Ok(());
+        }
+        Err(GuardRefusal::EffectUncertain)
+    }
+
     fn snapshot(&self) -> Result<Option<Vec<u8>>> {
         self.file.as_ref().map(snapshot).transpose()
     }
@@ -355,6 +427,38 @@ impl<'a> PinnedFile<'a> {
             _ => Err(GuardRefusal::PathChanged),
         }
     }
+}
+
+fn unlink_empty_creation(parent: &File, name: &str, created: &File) -> Result<bool> {
+    let uncertain = |_| GuardRefusal::EffectUncertain;
+    let original = created.metadata().map_err(uncertain)?;
+    if original.nlink() == 0 {
+        // The inode is already unlinked. Sync the descriptor we can prove
+        // contained it before treating the namespace rollback as durable.
+        return Err(GuardRefusal::EffectUncertain);
+    }
+    if !original.is_file() || original.nlink() != 1 || original.len() != 0 {
+        return Err(GuardRefusal::EffectUncertain);
+    }
+    let observed = match open_file(parent, name, OFlags::RDONLY) {
+        Ok(file) => file,
+        Err(GuardRefusal::NotFound) => return Ok(false),
+        Err(_) => return Err(GuardRefusal::EffectUncertain),
+    };
+    if Object::from_file(&observed).map_err(|_| GuardRefusal::EffectUncertain)?
+        != Object::from_metadata(&original)
+    {
+        return Ok(false);
+    }
+    if stamp(&created.metadata().map_err(uncertain)?) != stamp(&original) {
+        return Err(GuardRefusal::EffectUncertain);
+    }
+    fs::unlinkat(parent, name, fs::AtFlags::empty()).map_err(|_| GuardRefusal::EffectUncertain)?;
+    if created.metadata().map_err(uncertain)?.nlink() != 0 {
+        return Err(GuardRefusal::EffectUncertain);
+    }
+    parent.sync_all().map_err(uncertain)?;
+    Ok(true)
 }
 
 impl AuthorizedCall {
@@ -490,38 +594,17 @@ impl PreparedWrite<'_> {
 
         let created = self.target.file.is_none();
         if created {
-            let name = self
-                .target
-                .call
-                .path
-                .parts()
-                .last()
-                .ok_or(GuardRefusal::PathEscape)?;
-            let file = File::from(
-                fs::openat(
-                    &self.target.parent,
-                    name,
-                    file_flags(OFlags::RDWR) | OFlags::CREATE | OFlags::EXCL,
-                    Mode::RUSR | Mode::WUSR,
-                )
-                .map_err(|error| {
-                    if error == Errno::EXIST {
-                        GuardRefusal::PathChanged
-                    } else {
-                        map_open(error)
-                    }
-                })?,
-            );
-            self.target.file = Some(file);
+            self.target.create()?;
+        } else {
+            self.target
+                .revalidate()
+                .map_err(|_| GuardRefusal::EffectUncertain)?;
         }
         let file = self
             .target
             .file
             .as_ref()
             .ok_or(GuardRefusal::EffectUncertain)?;
-        self.target
-            .revalidate()
-            .map_err(|_| GuardRefusal::EffectUncertain)?;
         let mut writer = file;
         writer
             .seek(SeekFrom::Start(0))
@@ -551,5 +634,64 @@ impl PreparedWrite<'_> {
             return Err(GuardRefusal::EffectUncertain);
         }
         Ok(effect)
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use crate::{Guard, Request, Rule};
+    use std::fs as std_fs;
+
+    #[test]
+    fn creation_with_a_different_parent_is_refused_and_empty_entry_is_rolled_back() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        std_fs::create_dir(root.join("admitted")).unwrap();
+        std_fs::create_dir(root.join("spare")).unwrap();
+        let guard = WorkspaceGuard::open(&root, &[], &[Rule::Tree("admitted")], &[]).unwrap();
+        let call = guard
+            .authorize(Request {
+                operation: FileOperation::Write,
+                path: "admitted/fixture.txt".into(),
+            })
+            .unwrap();
+        // Supply two ordinary fixture directories to make the identity mismatch
+        // deterministic without depending on how the OS schedules a rename.
+        let mut target = PinnedFile {
+            call: &call,
+            parent: open_root(&root.join("spare")).unwrap(),
+            file: None,
+        };
+        assert_eq!(target.create(), Err(GuardRefusal::PathChanged));
+        assert!(!root.join("admitted/fixture.txt").exists());
+        assert!(!root.join("spare/fixture.txt").exists());
+    }
+
+    #[test]
+    fn rollback_refuses_unrelated_or_modified_entries() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let parent = open_root(&root).unwrap();
+        let created = File::create(root.join("created")).unwrap();
+        std_fs::write(root.join("unrelated"), b"unrelated fixture").unwrap();
+        assert_eq!(
+            unlink_empty_creation(&parent, "unrelated", &created),
+            Ok(false)
+        );
+        assert_eq!(
+            std_fs::read(root.join("unrelated")).unwrap(),
+            b"unrelated fixture"
+        );
+
+        std_fs::write(root.join("created"), b"changed fixture").unwrap();
+        assert_eq!(
+            unlink_empty_creation(&parent, "created", &created),
+            Err(GuardRefusal::EffectUncertain),
+        );
+        assert_eq!(
+            std_fs::read(root.join("created")).unwrap(),
+            b"changed fixture"
+        );
     }
 }
