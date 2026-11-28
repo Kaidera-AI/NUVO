@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "identity": {
+    "mode": "direct-cortex",
+    "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+    "project_id": "fixture",
+    "worker": "worker@fixture",
+    "row_id": "01890abc-def0-7123-8abc-000000000001",
+    "admission_id": "fixture-admission",
+    "binding_generation": 1
+  },
+  "profile_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "through_seq": 10000,
+  "outcome": "completed",
+  "started_at": "2026-11-28T18:32:00Z",
+  "settled_at": "2026-11-28T18:32:01Z",
+  "elapsed_ms": 1000,
+  "model_calls": [
+    {
+      "turn_id": "turn-1",
+      "model_call_id": "model-1",
+      "chosen_model": {"wire": "openai-responses", "provider": "fixture", "model": "requested"},
+      "served_model": {"wire": "openai-responses", "provider": "fixture", "model": "gateway/served"},
+      "outcome": "completed",
+      "usage": {"input_tokens": 1, "output_tokens": 1},
+      "elapsed_ms": 1
+    }
+  ],
+  "tokens": {"known_input_tokens": 1, "known_output_tokens": 1, "calls_without_usage": 0},
+  "files_written": [],
+  "input_hashes": [
+    {"kind": "task", "input_id": "fixture-task", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+  ],
+  "refusals": [],
+  "observations": [{"seq": 2, "timestamp": "2026-11-28T18:32:00Z", "kind": "accepted"}],
+  "skills_loaded": []
+}

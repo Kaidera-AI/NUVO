@@ -38,7 +38,7 @@ impl RunDriver for Engine {
                 location: EvidenceLocation::Reference("fixture-receipt".into()),
                 sha256: [7; 32],
             },
-            size: 42,
+            size: 0,
             key: RETURN_KEY.into(),
         })
     }
@@ -48,7 +48,7 @@ impl RunDriver for Engine {
             proof,
             &ReceiptProof {
                 sha256: [7; 32],
-                size: 42
+                size: 0
             }
         );
         self.confirmed += 1;

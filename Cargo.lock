@@ -864,7 +864,11 @@ dependencies = [
 name = "nuvo-loop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "nuvo-cortex",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2",
 ]
 
 [[package]]

@@ -11,3 +11,9 @@ publish.workspace = true
 
 [dependencies]
 nuvo-cortex = { path = "../nuvo-cortex" }
+
+[dev-dependencies]
+base64 = "0.22"
+serde_json = "1.0"
+serde_json_canonicalizer = "0.4.1"
+sha2 = "0.10"

@@ -3,9 +3,12 @@
 
 use std::cell::Cell;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+
 use nuvo_cortex::{
-    CortexV2, EvidenceArtifact, HandoffClass, MinePage, MoveAck, ReceiptProof, ScopedRow, WorkKind,
-    WorkRow, WorkState,
+    CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MinePage, MoveAck, ReceiptProof,
+    ScopedRow, WorkKind, WorkRow, WorkState,
 };
 
 pub const RUN: &str = "01890abc-def0-7123-8abc-1234567890a1";
@@ -14,6 +17,7 @@ pub const RETURN_KEY: &str = "01890abc-def0-7123-8abc-1234567890a3";
 pub const PROJECT: &str = "fixture";
 pub const ROLE: &str = "worker";
 pub const WORKER: &str = "worker@fixture";
+pub const INLINE_LIMIT: usize = 1024 * 1024;
 
 pub fn row(index: u64, kind: WorkKind) -> ScopedRow {
     ScopedRow {
@@ -38,6 +42,9 @@ pub fn row(index: u64, kind: WorkKind) -> ScopedRow {
 pub enum FixtureError {
     Missing,
     InvalidTransition,
+    InlineLimit,
+    InvalidBase64,
+    EvidenceHashMismatch,
 }
 
 pub struct CortexDouble {
@@ -125,10 +132,29 @@ impl CortexV2 for CortexDouble {
         if row.row.state != WorkState::Claimed {
             return Err(FixtureError::InvalidTransition);
         }
+        let size = match &artifact.location {
+            EvidenceLocation::Reference(_) => 0,
+            EvidenceLocation::InlineBase64(value) => {
+                if value.len() > (INLINE_LIMIT / 3 + 1) * 4 {
+                    return Err(FixtureError::InlineLimit);
+                }
+                let bytes = STANDARD
+                    .decode(value)
+                    .map_err(|_| FixtureError::InvalidBase64)?;
+                if bytes.len() > INLINE_LIMIT {
+                    return Err(FixtureError::InlineLimit);
+                }
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                if digest != artifact.sha256 {
+                    return Err(FixtureError::EvidenceHashMismatch);
+                }
+                bytes.len() as u64
+            }
+        };
         row.row.state = WorkState::Returned;
         row.latest_return = Some(ReceiptProof {
             sha256: artifact.sha256,
-            size: 42,
+            size,
         });
         Ok(MoveAck {
             id: id.into(),
