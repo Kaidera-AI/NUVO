@@ -26,9 +26,11 @@ nuvo-loop = { path = "../nuvo-loop", optional = true }
 nuvo-provider = { path = "../nuvo-provider" }
 nuvo-receipt = { path = "../nuvo-receipt" }
 nuvo-secrets = { path = "../nuvo-secrets" }
+nuvo-tools = { path = "../nuvo-tools" }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_json_canonicalizer = "0.4.1"
 sha2 = "0.10"
 uuid = { version = "1.29", features = ["v7"] }
 
