@@ -1,0 +1,9 @@
+{
+  "id": "fixture-message",
+  "type": "message",
+  "role": "assistant",
+  "model": "served-messages-v1",
+  "stop_reason": "end_turn",
+  "content": [{"type": "text", "text": "synthetic answer"}],
+  "usage": {"input_tokens": 5, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 4, "output_tokens": 3}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "fixture-chat",
+  "model": "served-chat-v1",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {"role": "assistant", "content": "synthetic answer"}
+    }
+  ],
+  "usage": {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+}

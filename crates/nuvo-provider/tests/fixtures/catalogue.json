@@ -1,0 +1,36 @@
+{
+  "slots": [
+    {
+      "id": "responses-fixture",
+      "provider": "synthetic-responses",
+      "wire": "openai-responses",
+      "base_url": "http://127.0.0.1:9/v1",
+      "models": ["requested-model"],
+      "auth": "loopback-without-key"
+    },
+    {
+      "id": "chat-fixture",
+      "provider": "synthetic-chat",
+      "wire": "openai-chat-completions",
+      "base_url": "http://127.0.0.1:9/gateway/v1/",
+      "models": ["requested-model"],
+      "auth": "loopback-without-key"
+    },
+    {
+      "id": "messages-fixture",
+      "provider": "synthetic-messages",
+      "wire": "anthropic-messages",
+      "base_url": "http://[::1]:9/v1",
+      "models": ["requested-model"],
+      "auth": "loopback-without-key"
+    },
+    {
+      "id": "credential-fixture",
+      "provider": "synthetic-responses",
+      "wire": "openai-responses",
+      "base_url": "https://provider.invalid/v1",
+      "models": ["requested-model"],
+      "auth": "api-key"
+    }
+  ]
+}

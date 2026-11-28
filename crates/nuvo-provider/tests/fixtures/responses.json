@@ -1,0 +1,13 @@
+{
+  "id": "fixture-resp",
+  "status": "completed",
+  "model": "served-responses-v1",
+  "output": [
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [{"type": "output_text", "text": "synthetic answer"}]
+    }
+  ],
+  "usage": {"input_tokens": 11, "output_tokens": 3}
+}

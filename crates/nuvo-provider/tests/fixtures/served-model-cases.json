@@ -1,0 +1,25 @@
+{
+  "accepted": [
+    "A",
+    "gateway/served-chat-v1",
+    "Provider/Namespace/Model:rev_1.2-rc"
+  ],
+  "refused": [
+    "",
+    "/model",
+    " p/model",
+    "p/a b",
+    "p/m\t",
+    "p/m\n",
+    "p/m\r\n",
+    "p/m\u0000",
+    "p/m\u001f",
+    "p/m\u007f",
+    "p/m\u00a0",
+    "p/m\u2028",
+    "p/mé",
+    "p\\m",
+    null,
+    7
+  ]
+}
