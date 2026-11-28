@@ -54,7 +54,7 @@
             "$ref": "events.v1.json#/$defs/model"
           },
           "served_model": {
-            "$ref": "events.v1.json#/$defs/model"
+            "$ref": "events.v1.json#/$defs/served-model"
           },
           "outcome": {
             "type": "string",

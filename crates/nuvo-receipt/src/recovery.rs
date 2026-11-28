@@ -1,0 +1,208 @@
+// Copyright 2026 Kaidera AI
+// SPDX-License-Identifier: Apache-2.0
+
+use nuvo_journal::{JournalError, Writer, parse_unique, valid_rpc};
+use nuvo_secrets::{FilterError, Sink};
+use serde_json::{Value, json};
+
+use crate::{ReceiptError, SealedReceipt, seal};
+
+/// The scoped Cortex readback provides the row and round plus the latest
+/// committed return evidence digest and size. The sealed bytes bind the run ID.
+#[derive(Clone)]
+pub struct CommittedEvidence {
+    pub row_id: String,
+    pub round: u64,
+    pub receipt_sha256: String,
+    pub receipt_size: u64,
+}
+
+pub trait EvidenceReader {
+    fn read_committed(&mut self, row_id: &str) -> Result<Option<CommittedEvidence>, RecoveryError>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryError {
+    Receipt(ReceiptError),
+    Journal(JournalError),
+    Filter(FilterError),
+    Mode,
+    MissingIntent,
+    ClaimMismatch,
+    ReadUnavailable,
+    Unconfirmed,
+    RpcProjection,
+}
+
+impl From<ReceiptError> for RecoveryError {
+    fn from(error: ReceiptError) -> Self {
+        Self::Receipt(error)
+    }
+}
+impl From<JournalError> for RecoveryError {
+    fn from(error: JournalError) -> Self {
+        Self::Journal(error)
+    }
+}
+impl From<FilterError> for RecoveryError {
+    fn from(error: FilterError) -> Self {
+        Self::Filter(error)
+    }
+}
+
+/// Recover direct-mode boundary (b). The only external capability here is a
+/// read; absence, outage or a mismatching receipt/round leaves the run held.
+pub fn recover_direct(
+    writer: &mut Writer,
+    timestamp: &str,
+    cortex: &mut impl EvidenceReader,
+) -> Result<SealedReceipt, RecoveryError> {
+    if writer.identity()["mode"] != "direct-cortex" {
+        return Err(RecoveryError::Mode);
+    }
+    let receipt = seal(writer, timestamp)?;
+    let events = writer.events();
+    let claim = unique(events, "claimed").ok_or(RecoveryError::ClaimMismatch)?;
+    let intent = unique(events, "return_intent").ok_or(RecoveryError::MissingIntent)?;
+    let seal_event = unique(events, "receipt_sealed").ok_or(RecoveryError::MissingIntent)?;
+    let return_count = events
+        .iter()
+        .filter(|record| record["event"] == "returned")
+        .count();
+    let expected_ref = receipt.reference();
+    if claim["actor"] != "nuvo"
+        || intent["actor"] != "nuvo"
+        || claim["seq"].as_u64() >= Some(receipt.through_seq())
+        || intent["seq"].as_u64() <= seal_event["seq"].as_u64()
+        || intent["data"]["claim"] != claim["data"]
+        || intent["data"]["receipt"] != expected_ref
+        || claim["data"]["claimant"] != writer.identity()["worker"]
+        || return_count > 1
+    {
+        return Err(RecoveryError::ClaimMismatch);
+    }
+
+    let round = claim["data"]["cortex_round"]
+        .as_u64()
+        .ok_or(RecoveryError::ClaimMismatch)?;
+    let incarnation = &claim["data"]["claim_incarnation"];
+    let digest = receipt.digest_hex();
+    if let Some(returned) = unique(events, "returned") {
+        let matched = returned["actor"] == "nuvo"
+            && returned["seq"].as_u64() > intent["seq"].as_u64()
+            && returned["data"]["cortex_round"].as_u64() == Some(round)
+            && &returned["data"]["claim_incarnation"] == incarnation
+            && returned["data"]["receipt_sha256"] == digest;
+        return if matched {
+            Ok(receipt)
+        } else {
+            Err(RecoveryError::Unconfirmed)
+        };
+    }
+
+    let row_id = writer.identity()["row_id"]
+        .as_str()
+        .ok_or(RecoveryError::ClaimMismatch)?;
+    let observed = cortex
+        .read_committed(row_id)?
+        .ok_or(RecoveryError::Unconfirmed)?;
+    if observed.row_id != row_id
+        || observed.round != round
+        || observed.receipt_sha256 != digest
+        || observed.receipt_size != receipt.canonical_json.len() as u64
+    {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    writer.append_fact(
+        "nuvo",
+        "returned",
+        timestamp,
+        json!({
+            "cortex_round":round,"claim_incarnation":incarnation,"receipt_sha256":digest,
+        }),
+    )?;
+    Ok(receipt)
+}
+
+pub struct IntegratedTerminal {
+    pub outcome: String,
+    pub receipt: SealedReceipt,
+}
+
+/// Recover integrated-mode boundary (b) for KOS. No Cortex port is available.
+pub fn recover_integrated(
+    writer: &mut Writer,
+    timestamp: &str,
+) -> Result<IntegratedTerminal, RecoveryError> {
+    if writer.identity()["mode"] != "kos-integrated"
+        || writer
+            .events()
+            .iter()
+            .any(|event| event["event"] == "return_intent")
+    {
+        return Err(RecoveryError::Mode);
+    }
+    let receipt = seal(writer, timestamp)?;
+    let value = parse_unique(&receipt.canonical_json).ok_or(RecoveryError::RpcProjection)?;
+    let outcome = value["outcome"]
+        .as_str()
+        .ok_or(RecoveryError::RpcProjection)?
+        .to_owned();
+    Ok(IntegratedTerminal { outcome, receipt })
+}
+
+impl IntegratedTerminal {
+    /// The RPC surface supplies its current terminal state projection. Check
+    /// the binding and receipt against the recovered journal before encoding.
+    pub fn encode_notification(
+        &self,
+        writer: &Writer,
+        turn_id: &str,
+        state: &Value,
+    ) -> Result<Vec<u8>, RecoveryError> {
+        writer.ensure_healthy()?;
+        let receipt =
+            parse_unique(&self.receipt.canonical_json).ok_or(RecoveryError::RpcProjection)?;
+        let terminal =
+            unique(writer.events(), "run_terminal").ok_or(RecoveryError::RpcProjection)?;
+        let seal_event =
+            unique(writer.events(), "receipt_sealed").ok_or(RecoveryError::RpcProjection)?;
+        let last_turn = writer
+            .events()
+            .iter()
+            .rev()
+            .find(|e| e["event"] == "turn_started");
+        let binding = writer.identity();
+        if binding["mode"] != "kos-integrated"
+            || &receipt["identity"] != binding
+            || &state["identity"] != binding
+            || state["phase"] != "terminal"
+            || state["outcome"] != self.outcome
+            || state["receipt"] != self.receipt.reference()
+            || seal_event["data"] != self.receipt.reference()
+            || state["terminal_seq"] != terminal["seq"]
+            || state["lease_generation"].as_u64() != Some(writer.generation())
+            || state["last_seq"].as_u64() != Some(writer.events().len() as u64)
+            || last_turn.and_then(|e| e["data"]["turn_id"].as_str()) != Some(turn_id)
+        {
+            return Err(RecoveryError::RpcProjection);
+        }
+        let message = json!({"jsonrpc":"2.0","method":"turn/completed","params":{
+            "run_id":binding["run_id"],"binding_generation":binding["binding_generation"],
+            "turn_id":turn_id,"seq":terminal["seq"],"outcome":self.outcome,
+            "state":state,"receipt":receipt,
+        }});
+        if !valid_rpc(&message) {
+            return Err(RecoveryError::RpcProjection);
+        }
+        Ok(writer.filter().encode(Sink::Rpc, &message)?)
+    }
+}
+
+fn unique<'a>(events: &'a [Value], kind: &str) -> Option<&'a Value> {
+    let mut matches = events
+        .iter()
+        .filter(|record| record["event"].as_str() == Some(kind));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}

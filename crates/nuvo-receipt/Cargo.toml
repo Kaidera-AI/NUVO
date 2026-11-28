@@ -8,3 +8,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+nuvo-journal = { path = "../nuvo-journal" }
+nuvo-secrets = { path = "../nuvo-secrets" }
+serde_json = "1.0"
+serde_json_canonicalizer = "0.4.1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3.27"

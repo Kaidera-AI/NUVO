@@ -192,7 +192,7 @@
               ]
             },
             "served_model": {
-              "$ref": "#/$defs/model"
+              "$ref": "#/$defs/served-model"
             },
             "usage": {
               "$ref": "#/$defs/usage"
@@ -1607,6 +1607,32 @@
         },
         "model": {
           "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "wire",
+        "provider",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "served-model": {
+      "type": "object",
+      "properties": {
+        "wire": {
+          "$ref": "#/$defs/model/properties/wire"
+        },
+        "provider": {
+          "$ref": "#/$defs/id"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9]",
+          "not": {
+            "pattern": "[^A-Za-z0-9._:/-]"
+          }
         }
       },
       "required": [
