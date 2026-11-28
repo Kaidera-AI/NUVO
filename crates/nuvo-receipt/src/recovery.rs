@@ -163,7 +163,6 @@ impl IntegratedTerminal {
     pub fn encode_notification(
         &self,
         writer: &Writer,
-        turn_id: &str,
         state: &Value,
     ) -> Result<Vec<u8>, RecoveryError> {
         writer.ensure_healthy()?;
@@ -173,11 +172,25 @@ impl IntegratedTerminal {
             unique(writer.events(), "run_terminal").ok_or(RecoveryError::RpcProjection)?;
         let seal_event =
             unique(writer.events(), "receipt_sealed").ok_or(RecoveryError::RpcProjection)?;
+        let terminal_seq = terminal["seq"]
+            .as_u64()
+            .ok_or(RecoveryError::RpcProjection)?;
         let last_turn = writer
             .events()
             .iter()
             .rev()
-            .find(|e| e["event"] == "turn_started");
+            .find(|record| {
+                record["event"] == "turn_started"
+                    && record["seq"].as_u64().is_some_and(|seq| seq < terminal_seq)
+            })
+            .ok_or(RecoveryError::RpcProjection)?;
+        let turn_id = last_turn["data"]["turn_id"]
+            .as_str()
+            .ok_or(RecoveryError::RpcProjection)?;
+        let next_turn_index = last_turn["data"]["turn_index"]
+            .as_u64()
+            .and_then(|index| index.checked_add(1))
+            .ok_or(RecoveryError::RpcProjection)?;
         let binding = writer.identity();
         if binding["mode"] != "kos-integrated"
             || &receipt["identity"] != binding
@@ -189,13 +202,17 @@ impl IntegratedTerminal {
             || state["terminal_seq"] != terminal["seq"]
             || state["lease_generation"].as_u64() != Some(writer.generation())
             || state["last_seq"].as_u64() != Some(writer.events().len() as u64)
-            || last_turn.and_then(|e| e["data"]["turn_id"].as_str()) != Some(turn_id)
+            || state["next_turn_index"].as_u64() != Some(next_turn_index)
+            || terminal["data"]["outcome"] != self.outcome
+            || !writer
+                .read_receipt()?
+                .is_some_and(|bytes| bytes == self.receipt.canonical_json)
         {
             return Err(RecoveryError::RpcProjection);
         }
         let message = json!({"jsonrpc":"2.0","method":"turn/completed","params":{
             "run_id":binding["run_id"],"binding_generation":binding["binding_generation"],
-            "turn_id":turn_id,"seq":terminal["seq"],"outcome":self.outcome,
+            "turn_id":turn_id,"seq":terminal_seq,"outcome":self.outcome,
             "state":state,"receipt":receipt,
         }});
         if !valid_rpc(&message) {

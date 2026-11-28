@@ -397,19 +397,52 @@ fn integrated_terminal_notification_preserves_the_original_receipt_and_served_na
     let mut fixture = Fixture::new();
     let digest = ready(&mut fixture);
     dispatch(&mut fixture, turn(&digest, "start-one", 1));
-    let receipt = json!({
-        "schema_version":1,"identity":fixture.admission.identity,"profile_sha256":"a".repeat(64),
-        "through_seq":20,"outcome":"completed","started_at":"2026-11-28T00:00:00Z",
-        "settled_at":"2026-11-28T00:00:01Z","elapsed_ms":1000,
-        "model_calls":[{"turn_id":"turn-one","model_call_id":"call-one","outcome":"completed","elapsed_ms":100,
-            "chosen_model":{"wire":"openai-chat-completions","provider":"fixture","model":"requested"},
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    const TIME: &str = "2026-11-28T00:00:00Z";
+    let scratch = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let mut writer = nuvo_journal::Writer::acquire(
+        &scratch.path().canonicalize().unwrap(),
+        fixture.admission.identity.clone(),
+        TIME,
+        ExclusionFilter::default(),
+    )
+    .unwrap();
+    for (actor, event, data) in [
+        (
+            "nuvo",
+            "accepted",
+            json!({"source":"kos","profile_sha256":"a".repeat(64)}),
+        ),
+        ("kos", "claimed", fixture.admission.claim.clone()),
+        (
+            "nuvo",
+            "input_recorded",
+            json!({"kind":"task","input_id":"task-one","sha256":"0".repeat(64)}),
+        ),
+        (
+            "nuvo",
+            "turn_started",
+            json!({"turn_id":"turn-one","turn_index":1,
+            "chosen_model":{"wire":"openai-chat-completions","provider":"fixture","model":"requested"}}),
+        ),
+        (
+            "nuvo",
+            "model_settled",
+            json!({"turn_id":"turn-one","model_call_id":"call-one","outcome":"completed","elapsed_ms":100,
             "served_model":{"wire":"openai-chat-completions","provider":"fixture","model":"Router/Model:rev"},
-            "usage":{"input_tokens":1,"output_tokens":2}}],
-        "tokens":{"known_input_tokens":1,"known_output_tokens":2,"calls_without_usage":0},
-        "files_written":[],"input_hashes":[{"kind":"task","input_id":"task-one","sha256":"0".repeat(64)}],"refusals":[],
-        "observations":[{"seq":1,"timestamp":"2026-11-28T00:00:00Z","kind":"accepted"}],"skills_loaded":[]
-    });
-    let bytes = serde_json_canonicalizer::to_vec(&receipt).unwrap();
+            "usage":{"input_tokens":1,"output_tokens":2}}),
+        ),
+    ] {
+        writer.append_fact(actor, event, TIME, data).unwrap();
+    }
+    nuvo_receipt::finish(&mut writer, "2026-11-28T00:00:01Z", "completed", 1000).unwrap();
+    let terminal = nuvo_receipt::recover_integrated(&mut writer, TIME).unwrap();
+    let bytes = terminal.receipt.canonical_json.clone();
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
     fixture
         .admission
         .state
@@ -418,22 +451,22 @@ fn integrated_terminal_notification_preserves_the_original_receipt_and_served_na
         .remove("active_turn_id");
     fixture.admission.state["phase"] = json!("terminal");
     fixture.admission.state["outcome"] = json!("completed");
-    fixture.admission.state["terminal_seq"] = json!(20);
-    fixture.admission.state["last_seq"] = json!(21);
+    fixture.admission.state["terminal_seq"] = json!(terminal.receipt.through_seq());
+    fixture.admission.state["last_seq"] = json!(writer.events().len());
+    fixture.admission.state["next_turn_index"] = json!(2);
     fixture.admission.state["return"] = json!({"owner":"kos","state":"receipt_ready"});
-    fixture.admission.state["receipt"] =
-        json!({"through_seq":20,"receipt_sha256":rpc::digest(&bytes)});
+    fixture.admission.state["receipt"] = json!({
+        "through_seq":terminal.receipt.through_seq(),"receipt_sha256":rpc::digest(&bytes)
+    });
     fixture.admission.receipt = Some(bytes.clone());
-    let frame = rpc::terminal_notification(
-        &fixture.admission,
-        "turn-one",
-        21,
-        &ExclusionFilter::default(),
-    )
-    .unwrap();
+
+    let frame = rpc::terminal_notification(&fixture.admission, &writer, &terminal).unwrap();
     let frame: Value = serde_json::from_slice(&frame).unwrap();
     assert!(nuvo_journal::valid_rpc(&frame));
     assert_eq!(frame["method"], "turn/completed");
+    assert_eq!(frame["params"]["turn_id"], "turn-one");
+    assert_eq!(frame["params"]["seq"], terminal.receipt.through_seq());
+    assert_ne!(frame["params"]["seq"], fixture.admission.state["last_seq"]);
     assert_eq!(
         frame["params"]["receipt"]["model_calls"][0]["served_model"]["model"],
         "Router/Model:rev"
@@ -445,16 +478,22 @@ fn integrated_terminal_notification_preserves_the_original_receipt_and_served_na
     let resume = thread(&fixture, "resume-status", "resume");
     assert_eq!(dispatch(&mut fixture, resume)["result"]["receipt"], receipt);
     assert_eq!(fixture.turns, 1);
-    fixture.admission.state["receipt"]["receipt_sha256"] = json!("0".repeat(64));
-    assert!(
-        rpc::terminal_notification(
-            &fixture.admission,
-            "turn-one",
-            21,
-            &ExclusionFilter::default()
-        )
-        .is_err()
-    );
+
+    let mut mismatched = fixture.admission.clone();
+    mismatched.state["last_seq"] = json!(writer.events().len() + 1);
+    assert!(rpc::terminal_notification(&mismatched, &writer, &terminal).is_err());
+
+    let mut mismatched = fixture.admission.clone();
+    mismatched.state["next_turn_index"] = json!(3);
+    assert!(rpc::terminal_notification(&mismatched, &writer, &terminal).is_err());
+
+    let mut mismatched = fixture.admission.clone();
+    let mut changed_receipt = receipt.clone();
+    changed_receipt["model_calls"][0]["turn_id"] = json!("different-turn");
+    let changed_bytes = serde_json_canonicalizer::to_vec(&changed_receipt).unwrap();
+    mismatched.state["receipt"]["receipt_sha256"] = json!(rpc::digest(&changed_bytes));
+    mismatched.receipt = Some(changed_bytes);
+    assert!(rpc::terminal_notification(&mismatched, &writer, &terminal).is_err());
 }
 
 #[test]

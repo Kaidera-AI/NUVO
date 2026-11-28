@@ -11,7 +11,8 @@ use std::{
     io::{self, BufRead, Read, Write},
 };
 
-use nuvo_journal::{parse_unique, valid_receipt, valid_rpc};
+use nuvo_journal::{Writer, parse_unique, valid_receipt, valid_rpc};
+use nuvo_receipt::IntegratedTerminal;
 use nuvo_secrets::{ExclusionFilter, Sink};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -632,28 +633,25 @@ fn sealed(admission: &Admission) -> Result<Value, StoreError> {
     Ok(receipt)
 }
 
-/// Convert the authorized terminal projection into boundary (b) notification.
-/// The caller supplies a committed completion sequence. This module has no
-/// Cortex transport and leaves handback and readback ownership with KOS.
+/// Emit the terminal notification from the owned journal and its verified seal.
 pub fn terminal_notification(
     admission: &Admission,
-    turn_id: &str,
-    sequence: u64,
-    filter: &ExclusionFilter,
+    writer: &Writer,
+    terminal: &IntegratedTerminal,
 ) -> Result<Vec<u8>, StoreError> {
-    let state = &admission.state;
-    let terminal = state["terminal_seq"].as_u64().ok_or(StoreError)?;
-    let last = state["last_seq"].as_u64().ok_or(StoreError)?;
-    if sequence < terminal || sequence > last || admission.identity["mode"] != "kos-integrated" {
+    sealed(admission)?;
+    if writer.identity() != &admission.identity
+        || admission.receipt.as_ref() != Some(&terminal.receipt.canonical_json)
+    {
         return Err(StoreError);
     }
-    let receipt = sealed(admission)?;
-    let frame = json!({"jsonrpc":"2.0","method":"turn/completed","params":{
-        "run_id":admission.identity["run_id"],"turn_id":turn_id,
-        "binding_generation":admission.identity["binding_generation"],"seq":sequence,
-        "outcome":state["outcome"],"state":state,"receipt":receipt
-    }});
-    encode(&frame, filter)
+    let bytes = terminal
+        .encode_notification(writer, &admission.state)
+        .map_err(|_| StoreError)?;
+    if bytes.len() >= MAX_FRAME {
+        return Err(StoreError);
+    }
+    Ok(bytes)
 }
 
 /// Emit a committed lifecycle observation from the currently owned run.

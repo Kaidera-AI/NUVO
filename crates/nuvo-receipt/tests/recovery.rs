@@ -226,7 +226,9 @@ fn boundary_b_integrated_replays_terminal_receipt_and_kos_owns_pickup() {
         "return":{"owner":"kos","state":"receipt_ready"}
     });
     let rpc: Value =
-        serde_json::from_slice(&first.encode_notification(&w, "turn-1", &state).unwrap()).unwrap();
+        serde_json::from_slice(&first.encode_notification(&w, &state).unwrap()).unwrap();
+    assert_eq!(rpc["params"]["turn_id"], "turn-1");
+    assert_eq!(rpc["params"]["seq"], first.receipt.through_seq());
     assert_eq!(rpc["params"]["state"]["return"]["owner"], "kos");
     assert_eq!(
         serde_json_canonicalizer::to_vec(&rpc["params"]["receipt"]).unwrap(),
