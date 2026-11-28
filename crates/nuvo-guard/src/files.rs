@@ -708,7 +708,7 @@ mod tests {
         // deterministic without depending on how the OS schedules a rename.
         let mut target = PinnedFile {
             call: &call,
-            parent: open_root(&root.join("spare")).unwrap(),
+            parent: open_root(&root.join("spare"), &[]).unwrap(),
             file: None,
         };
         assert_eq!(target.create(), Err(GuardRefusal::PathChanged));
@@ -720,7 +720,7 @@ mod tests {
     fn rollback_refuses_unrelated_or_modified_entries() {
         let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let root = scratch.path().canonicalize().unwrap();
-        let parent = open_root(&root).unwrap();
+        let parent = open_root(&root, &[]).unwrap();
         let created = File::create(root.join("created")).unwrap();
         std_fs::write(root.join("unrelated"), b"unrelated fixture").unwrap();
         assert_eq!(
