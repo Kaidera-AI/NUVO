@@ -81,6 +81,10 @@ fn run_fixture(
         })
         .unwrap();
     assert_eq!(response.wire, wire);
+    assert_eq!(
+        response.disposition,
+        nuvo_provider::ResponseDisposition::Final
+    );
     assert_eq!(response.served_model, served_model);
     assert_eq!(response.receipt_model(), Some(served_model));
     assert_eq!(response.usage.input_tokens, 11);
@@ -349,4 +353,13 @@ fn invalid_or_missing_served_name_has_no_fallback_or_success_metadata() {
         Refusal::UnrecordableServedModel.contract_code(),
         "provider_protocol"
     );
+}
+
+#[test]
+fn chosen_and_served_model_grammar_are_checked_separately() {
+    assert!(nuvo_provider::is_chosen_model_id("requested.v1:rev"));
+    assert!(!nuvo_provider::is_chosen_model_id("gateway/Qualified"));
+    assert!(!nuvo_provider::is_chosen_model_id(&"m".repeat(129)));
+    let reply = chat_with_served_model(Some(json!("gateway/Qualified"))).unwrap();
+    assert_eq!(reply.receipt_model(), Some("gateway/Qualified"));
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use nuvo_journal::parse_unique;
-use nuvo_provider::WireFormat;
+use nuvo_provider::{ResponseDisposition, WireFormat};
 use nuvo_tools::Tool;
 use serde_json::{Value, json};
 
@@ -60,7 +60,11 @@ impl Conversation {
 
     /// An empty valid call list denotes a wire-confirmed final text response.
     /// Decode all calls before dispatch, so a malformed item cannot authorize a partial batch.
-    pub fn observe(&mut self, output: Value) -> Result<Vec<Call>, &'static str> {
+    pub fn observe(
+        &mut self,
+        disposition: ResponseDisposition,
+        output: Value,
+    ) -> Result<Vec<Call>, &'static str> {
         let items = output.as_array().ok_or("provider_protocol")?;
         let mut calls = Vec::new();
         let final_text;
@@ -138,8 +142,12 @@ impl Conversation {
                     .push(json!({"role":"assistant","content":items}));
             }
         }
+        let consistent = match disposition {
+            ResponseDisposition::Final => calls.is_empty() && final_text,
+            ResponseDisposition::Continue => !calls.is_empty(),
+        };
         if calls.len() > MAX_CALLS_PER_REPLY
-            || calls.is_empty() && !final_text
+            || !consistent
             || calls
                 .iter()
                 .any(|call| !self.seen_ids.insert(call.id.clone()))
@@ -254,7 +262,7 @@ mod tests {
     #[test]
     fn chat_preserves_the_tool_id_for_the_continuation() {
         let mut chat = Conversation::new(WireFormat::OpenAiChatCompletions, "fixture");
-        let calls = chat.observe(json!([{"message":{
+        let calls = chat.observe(ResponseDisposition::Continue, json!([{"message":{
             "role":"assistant","content":null,"tool_calls":[{
                 "id":"fixture-id","type":"function","function":{"name":"read","arguments":"{\"path\":\"ok.txt\"}"}
             }]
@@ -270,9 +278,12 @@ mod tests {
     fn messages_groups_tool_results_in_a_user_message() {
         let mut chat = Conversation::new(WireFormat::AnthropicMessages, "fixture");
         let calls = chat
-            .observe(json!([{
-                "type":"tool_use","id":"fixture-id","name":"read","input":{"path":"ok.txt"}
-            }]))
+            .observe(
+                ResponseDisposition::Continue,
+                json!([{
+                    "type":"tool_use","id":"fixture-id","name":"read","input":{"path":"ok.txt"}
+                }]),
+            )
             .unwrap();
         chat.tool_result(&calls[0].id, "safe refusal".into(), true);
         let request = chat.request();
@@ -288,12 +299,55 @@ mod tests {
     fn responses_refuses_duplicate_or_unknown_tool_calls_before_dispatch() {
         let item = json!({"type":"function_call","call_id":"fixture","name":"read","arguments":"{\"path\":\"ok.txt\"}"});
         let mut first = Conversation::new(WireFormat::OpenAiResponses, "fixture");
-        assert!(first.observe(json!([item, item])).is_err());
+        assert!(
+            first
+                .observe(ResponseDisposition::Continue, json!([item, item]))
+                .is_err()
+        );
         let mut second = Conversation::new(WireFormat::OpenAiResponses, "fixture");
         assert!(
             second
-                .observe(json!([{"type":"unsupported_provider_tool"}]))
+                .observe(
+                    ResponseDisposition::Final,
+                    json!([{"type":"unsupported_provider_tool"}])
+                )
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod disposition_controls {
+    use super::*;
+
+    #[test]
+    fn continuation_requires_calls_even_when_the_provider_supplies_text() {
+        for (wire, output) in [
+            (
+                WireFormat::OpenAiResponses,
+                json!([{"type":"message","content":[{"type":"output_text","text":"working"}]}]),
+            ),
+            (
+                WireFormat::OpenAiChatCompletions,
+                json!([{"message":{"role":"assistant","content":"working"}}]),
+            ),
+            (
+                WireFormat::AnthropicMessages,
+                json!([{"type":"text","text":"working"}]),
+            ),
+        ] {
+            let mut terminal = Conversation::new(wire, "fixture", None);
+            assert!(
+                terminal
+                    .observe(ResponseDisposition::Final, output.clone())
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut continuation = Conversation::new(wire, "fixture", None);
+            assert!(matches!(
+                continuation.observe(ResponseDisposition::Continue, output),
+                Err("provider_protocol")
+            ));
+        }
     }
 }

@@ -33,6 +33,7 @@ impl Provider for Stub {
             return Err(Refusal::Unavailable);
         }
         Ok(ModelResponse {
+            disposition: nuvo_provider::ResponseDisposition::Final,
             wire: request.wire,
             provider: "fixture".into(),
             served_model: "served".into(),

@@ -110,3 +110,27 @@ fn at_limit_control_with_matching_digest_commits_and_reads_back() {
     assert_eq!(proof.size, INLINE_LIMIT as u64);
     assert_eq!(proof.sha256, fixture.sha256);
 }
+
+#[test]
+fn claims_carry_the_adapter_incarnation() {
+    let (_, claim) = claimed();
+    assert_eq!(claim.incarnation, 23);
+}
+
+#[test]
+fn a_reviewed_return_remains_recoverable_without_another_post() {
+    let bytes = canonical(&base_receipt());
+    let evidence = artifact(&bytes);
+    let (mut client, claim) = claimed();
+    let first = client
+        .return_and_readback(&claim, &evidence, bytes.len() as u64, RETURN_KEY)
+        .unwrap();
+    let mut server = client.into_transport();
+    server.rows[0].row.state = WorkState::Accepted;
+    let mut client = ScopedCortex::new(Scope::new(PROJECT, ROLE, WORKER).unwrap(), server);
+    assert_eq!(
+        client.return_and_readback(&claim, &evidence, bytes.len() as u64, RETURN_KEY),
+        Ok(first)
+    );
+    assert_eq!(client.into_transport().returns, 1);
+}

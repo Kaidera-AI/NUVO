@@ -180,6 +180,11 @@ impl Provider for Stub {
             "gateway/Exact-Model".into()
         };
         Ok(ModelResponse {
+            disposition: if self.calls == 1 {
+                nuvo_provider::ResponseDisposition::Continue
+            } else {
+                nuvo_provider::ResponseDisposition::Final
+            },
             wire: request.wire,
             provider: "fixture".into(),
             served_model: served,

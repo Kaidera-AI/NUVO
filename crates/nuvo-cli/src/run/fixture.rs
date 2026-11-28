@@ -12,8 +12,8 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nuvo_cortex::{
-    Claim, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MINE_PATH, MinePage,
-    MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow, WorkKind, WorkRow, WorkState,
+    Claim, CommittedProof, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MINE_PATH,
+    MinePage, MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow, WorkKind, WorkRow, WorkState,
 };
 use nuvo_engine::{NativeEngine, RunInput, RunOutcome, utc_now};
 use nuvo_guard::{Rule, WorkspaceGuard};
@@ -66,7 +66,7 @@ pub(super) fn execute(root: &Path, mode: Mode, cut: bool) -> Result<u8, RunError
         return standalone(
             Stub,
             guard,
-            &state,
+            super::profile::private_journal(&state)?,
             &task,
             ExclusionFilter::default(),
             Selection {
@@ -294,6 +294,7 @@ impl Provider for Stub {
             return Err(Refusal::InvalidInput);
         }
         Ok(ModelResponse {
+            disposition: nuvo_provider::ResponseDisposition::Final,
             wire: request.wire,
             provider: "fixture".into(),
             served_model: "gateway/Exact-Model".into(),
@@ -321,7 +322,9 @@ struct State {
 
 #[derive(Default, Deserialize, Serialize)]
 struct SavedRow {
-    claimed: bool,
+    claim_run: Option<String>,
+    #[serde(default)]
+    reviewed: bool,
     digest: Option<[u8; 32]>,
     size: u64,
     picked: bool,
@@ -405,30 +408,44 @@ fn projected(id: &str, state: &State) -> Option<ScopedRow> {
     let kind;
     let status;
     let latest_return;
-    let holder;
+    let claim;
     if id == RECORD {
         order = 0;
         kind = WorkKind::Record;
         status = WorkState::Pending;
-        holder = None;
+        claim = None;
         latest_return = None;
     } else {
         let index = index(id)?;
         let saved = &state.rows[index];
         order = index as u64 + 1;
         kind = WorkKind::Act;
-        latest_return = saved.digest.map(|sha256| ReceiptProof {
-            sha256,
-            size: saved.size,
-        });
+        claim = saved
+            .claim_run
+            .as_ref()
+            .map(|run_id| fixture_claim(id, run_id));
+        latest_return = saved
+            .digest
+            .zip(claim.as_ref())
+            .map(|(sha256, claim)| CommittedProof {
+                claim: claim.clone(),
+                author: WORKER.into(),
+                receipt: ReceiptProof {
+                    sha256,
+                    size: saved.size,
+                },
+            });
         status = if latest_return.is_some() {
-            WorkState::Returned
-        } else if saved.claimed {
+            if saved.reviewed {
+                WorkState::Accepted
+            } else {
+                WorkState::Returned
+            }
+        } else if claim.is_some() {
             WorkState::Claimed
         } else {
             WorkState::Pending
         };
-        holder = saved.claimed.then(|| WORKER.to_owned());
     }
     Some(ScopedRow {
         row: WorkRow {
@@ -441,11 +458,21 @@ fn projected(id: &str, state: &State) -> Option<ScopedRow> {
         project: "fixture".into(),
         role: "worker".into(),
         assignee: Some(WORKER.into()),
-        holder,
+        holder: claim.as_ref().map(|_| WORKER.to_owned()),
+        claim,
         start_authorized: true,
         created_order: order,
         latest_return,
     })
+}
+
+fn fixture_claim(id: &str, run_id: &str) -> Claim {
+    Claim {
+        row_id: id.into(),
+        run_id: run_id.into(),
+        round: 7,
+        incarnation: 23,
+    }
 }
 
 impl CortexV2 for DiskCortex<'_> {
@@ -469,29 +496,34 @@ impl CortexV2 for DiskCortex<'_> {
         Ok(projected(id, &self.state()?))
     }
 
-    fn post_claim(&mut self, id: &str, _key: &str) -> Result<MoveAck, RunError> {
+    fn post_claim(
+        &mut self,
+        id: &str,
+        round: u32,
+        run_id: &str,
+        _key: &str,
+    ) -> Result<MoveAck, RunError> {
         let index = index(id).ok_or(RunError::Authority)?;
         let mut snapshot = self.state()?;
-        if snapshot.rows[index].claimed {
+        if round != 7 || snapshot.rows[index].claim_run.is_some() {
             return Err(RunError::Held);
         }
-        snapshot.rows[index].claimed = true;
+        snapshot.rows[index].claim_run = Some(run_id.into());
         snapshot.claims += 1;
         self.persist(&snapshot)?;
         Ok(MoveAck {
-            id: id.into(),
+            claim: fixture_claim(id, run_id),
             state: WorkState::Claimed,
-            round: 7,
         })
     }
 
     fn post_return(
         &mut self,
-        id: &str,
+        claim: &Claim,
         _key: &str,
         artifact: &EvidenceArtifact,
     ) -> Result<MoveAck, RunError> {
-        let index = index(id).ok_or(RunError::Authority)?;
+        let index = index(&claim.row_id).ok_or(RunError::Authority)?;
         let mut snapshot = self.state()?;
         let row = &mut snapshot.rows[index];
         let EvidenceLocation::InlineBase64(encoded) = &artifact.location else {
@@ -499,7 +531,8 @@ impl CortexV2 for DiskCortex<'_> {
         };
         let bytes = STANDARD.decode(encoded).map_err(|_| RunError::Held)?;
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if !row.claimed
+        if row.claim_run.as_deref() != Some(claim.run_id.as_str())
+            || *claim != fixture_claim(&claim.row_id, &claim.run_id)
             || row.digest.is_some()
             || bytes.len() > 1024 * 1024
             || digest != artifact.sha256
@@ -508,15 +541,15 @@ impl CortexV2 for DiskCortex<'_> {
         }
         row.digest = Some(digest);
         row.size = bytes.len() as u64;
+        row.reviewed = self.cut;
         snapshot.commits += 1;
         self.persist(&snapshot)?;
         if self.cut {
             std::process::exit(71);
         }
         Ok(MoveAck {
-            id: id.into(),
+            claim: claim.clone(),
             state: WorkState::Returned,
-            round: 7,
         })
     }
 }
@@ -527,14 +560,15 @@ impl EvidenceReader for DiskCortex<'_> {
             .get_row(row_id)
             .map_err(|_| RecoveryError::ReadUnavailable)?;
         Ok(row
-            .filter(|row| row.row.state == WorkState::Returned)
-            .and_then(|row| {
-                row.latest_return.map(|proof| CommittedEvidence {
-                    row_id: row.row.id,
-                    round: u64::from(row.row.round),
-                    receipt_sha256: hex(proof.sha256),
-                    receipt_size: proof.size,
-                })
+            .and_then(|row| row.latest_return)
+            .map(|proof| CommittedEvidence {
+                row_id: proof.claim.row_id,
+                run_id: proof.claim.run_id,
+                author: proof.author,
+                round: u64::from(proof.claim.round),
+                incarnation: proof.claim.incarnation,
+                receipt_sha256: hex(proof.receipt.sha256),
+                receipt_size: proof.receipt.size,
             }))
     }
 }

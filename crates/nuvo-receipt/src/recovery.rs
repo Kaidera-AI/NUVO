@@ -7,12 +7,15 @@ use serde_json::{Value, json};
 
 use crate::{ReceiptError, SealedReceipt, seal};
 
-/// The scoped Cortex readback provides the row and round plus the latest
-/// committed return evidence digest and size. The sealed bytes bind the run ID.
+/// Historical committed proof from the scoped Cortex readback. Its binding
+/// and author belong to the original return even after independent review.
 #[derive(Clone)]
 pub struct CommittedEvidence {
     pub row_id: String,
+    pub run_id: String,
+    pub author: String,
     pub round: u64,
+    pub incarnation: u64,
     pub receipt_sha256: String,
     pub receipt_size: u64,
 }
@@ -107,6 +110,9 @@ pub fn recover_direct(
         .read_committed(row_id)?
         .ok_or(RecoveryError::Unconfirmed)?;
     if observed.row_id != row_id
+        || writer.identity()["run_id"] != observed.run_id
+        || claim["data"]["claimant"] != observed.author
+        || incarnation.as_u64() != Some(observed.incarnation)
         || observed.round != round
         || observed.receipt_sha256 != digest
         || observed.receipt_size != receipt.canonical_json.len() as u64

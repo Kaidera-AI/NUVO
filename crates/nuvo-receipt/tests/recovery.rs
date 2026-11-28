@@ -169,7 +169,10 @@ fn boundary_b_direct_reads_same_claim_round_and_does_not_post_again() {
         reads: 0,
         evidence: Some(CommittedEvidence {
             row_id: ROW.into(),
+            run_id: RUN.into(),
+            author: WORKER.into(),
             round: 8,
+            incarnation: 9,
             receipt_sha256: digest.clone(),
             receipt_size: size,
         }),

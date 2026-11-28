@@ -60,6 +60,7 @@ fn exact_run_once_recovers_one_commit_and_one_pickup_after_lost_notification() {
     assert_eq!(before["commits"], 1);
     assert_eq!(before["pickups"], 0);
     assert_eq!(before["claims"], 1);
+    assert_eq!(before["rows"][0]["reviewed"], true);
 
     let resumed = run(work.path(), &["--row", ROW, "--once"]);
     assert!(resumed.status.success(), "{:?}", resumed.status.code());
@@ -117,4 +118,31 @@ fn direct_command_without_an_admitted_backend_refuses() {
     assert_eq!(result.status.code(), Some(3));
     assert!(result.stdout.is_empty());
     assert_eq!(result.stderr, b"cortex_contract_missing\n");
+}
+
+#[test]
+fn incompatible_chosen_model_is_refused_before_creating_run_state() {
+    let temp = root();
+    let base = temp.path().canonicalize().unwrap();
+    let state = base.join("new-state");
+    let profile = base.join("profile.json");
+    fs::write(&profile, serde_json::json!({
+        "schema_version":1, "workspace":base, "journal_root":state,
+        "provider_catalogue":{"slots":[{
+            "id":"fixture", "provider":"fixture", "wire":"openai-chat-completions",
+            "base_url":"http://127.0.0.1:9/v1", "models":["gateway/Qualified"], "auth":"loopback-without-key"
+        }]}, "slot":"fixture", "requested_model":"gateway/Qualified",
+        "read":[{"file":"task.txt"}]
+    }).to_string()).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(base.join("task.txt"), "Synthetic standalone task").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_nuvo"))
+        .args(["run", "--task", "task.txt", "--config"])
+        .arg(profile)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(result.stderr, b"invalid_run_profile\n");
+    assert!(!state.exists());
 }

@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    HttpResponse, MAX_BODY_BYTES, ModelRequest, ModelResponse, Refusal, Usage, WireFormat,
-    catalogue::Slot, is_model_id,
+    HttpResponse, MAX_BODY_BYTES, ModelRequest, ModelResponse, Refusal, ResponseDisposition, Usage,
+    WireFormat, catalogue::Slot, is_model_id,
 };
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -115,7 +115,8 @@ pub(crate) fn decode(
         .ok_or(Refusal::UnrecordableServedModel)?
         .to_owned();
 
-    let (output_key, input_key, count_key) = match slot.wire {
+    use ResponseDisposition::{Continue, Final};
+    let (output_key, input_key, count_key, disposition) = match slot.wire {
         WireFormat::OpenAiResponses => {
             match body.get("status").and_then(Value::as_str) {
                 Some("completed") => {}
@@ -132,29 +133,37 @@ pub(crate) fn decode(
                 }
                 _ => return Err(Refusal::Protocol),
             }
-            ("output", "input_tokens", "output_tokens")
+            let output = nonempty_array(body.get("output")).ok_or(Refusal::Protocol)?;
+            let disposition = if output.iter().any(|item| item["type"] == "function_call") {
+                Continue
+            } else {
+                Final
+            };
+            ("output", "input_tokens", "output_tokens", disposition)
         }
         WireFormat::OpenAiChatCompletions => {
             let choices = nonempty_array(body.get("choices")).ok_or(Refusal::Protocol)?;
             if choices.len() != 1 || !choices[0].get("message").is_some_and(Value::is_object) {
                 return Err(Refusal::Protocol);
             }
-            match choices[0].get("finish_reason").and_then(Value::as_str) {
-                Some("stop" | "tool_calls" | "function_call") => {}
+            let disposition = match choices[0].get("finish_reason").and_then(Value::as_str) {
+                Some("stop") => Final,
+                Some("tool_calls") => Continue,
                 Some("length") => return Err(Refusal::Exhausted),
                 _ => return Err(Refusal::Protocol),
-            }
-            ("choices", "prompt_tokens", "completion_tokens")
+            };
+            ("choices", "prompt_tokens", "completion_tokens", disposition)
         }
         WireFormat::AnthropicMessages => {
-            match body.get("stop_reason").and_then(Value::as_str) {
-                Some("end_turn" | "stop_sequence" | "tool_use") => {}
+            let disposition = match body.get("stop_reason").and_then(Value::as_str) {
+                Some("end_turn" | "stop_sequence") => Final,
+                Some("tool_use") => Continue,
                 Some("max_tokens" | "model_context_window_exceeded") => {
                     return Err(Refusal::Exhausted);
                 }
                 _ => return Err(Refusal::Protocol),
-            }
-            ("content", "input_tokens", "output_tokens")
+            };
+            ("content", "input_tokens", "output_tokens", disposition)
         }
     };
     nonempty_array(body.get(output_key)).ok_or(Refusal::Protocol)?;
@@ -179,6 +188,7 @@ pub(crate) fn decode(
         provider: slot.provider.clone(),
         served_model,
         usage,
+        disposition,
         output: body[output_key].take(),
     })
 }

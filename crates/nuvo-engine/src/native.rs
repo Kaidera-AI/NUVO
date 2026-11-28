@@ -247,7 +247,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             {
                 return Ok(TurnResult::Parked("provider_protocol", "provider"));
             }
-            let calls = match conversation.observe(response.output) {
+            let calls = match conversation.observe(response.disposition, response.output) {
                 Ok(calls) => calls,
                 Err(code) => return Ok(TurnResult::Failed(code, "tool")),
             };
@@ -302,6 +302,9 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
         .events()
         .iter()
         .any(|event| event["event"] == "turn_started");
+    if !nuvo_provider::is_chosen_model_id(input.requested_model) {
+        return Err(EngineError::Authority);
+    }
     if input.task.trim().is_empty()
         || input.task.len() > MAX_TASK_BYTES
         || writer

@@ -22,11 +22,12 @@ pub struct ScopedRow {
     pub role: String,
     pub assignee: Option<String>,
     pub holder: Option<String>,
+    pub claim: Option<Claim>,
     /// Authority must come from the typed, authenticated admission projection.
     pub start_authorized: bool,
     /// Creation instant ordered across all pages, with row ID as tie-breaker.
     pub created_order: u64,
-    pub latest_return: Option<ReceiptProof>,
+    pub latest_return: Option<CommittedProof>,
 }
 
 pub struct MinePage {
@@ -35,8 +36,7 @@ pub struct MinePage {
 }
 
 pub struct MoveAck {
-    pub id: String,
-    pub round: u32,
+    pub claim: Claim,
     pub state: WorkState,
 }
 
@@ -56,6 +56,13 @@ pub struct ReceiptProof {
     pub size: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommittedProof {
+    pub claim: Claim,
+    pub author: String,
+    pub receipt: ReceiptProof,
+}
+
 /// Adapter boundary for the release-1 Cortex v2 client.
 ///
 /// A production adapter must bind this connection to the admitted principal
@@ -69,12 +76,19 @@ pub trait CortexV2 {
     fn get_mine(&self, path: &str, cursor: Option<&str>) -> Result<MinePage, Self::Error>;
     /// GET /v2/handoffs/{id}, including the latest committed artifact proof.
     fn get_row(&self, id: &str) -> Result<Option<ScopedRow>, Self::Error>;
-    /// POST /v2/handoffs/{id}/claim using the durable idempotency key.
-    fn post_claim(&mut self, id: &str, key: &str) -> Result<MoveAck, Self::Error>;
-    /// POST /v2/handoffs/{id}/return carrying the evidence artifact only.
-    fn post_return(
+    /// Atomically check the offered round and bind the run ID. Return the
+    /// server's independent claim incarnation, or refuse an unsupported fence.
+    fn post_claim(
         &mut self,
         id: &str,
+        round: u32,
+        run_id: &str,
+        key: &str,
+    ) -> Result<MoveAck, Self::Error>;
+    /// Atomically fence the return on the exact claim and admitted principal.
+    fn post_return(
+        &mut self,
+        claim: &Claim,
         key: &str,
         artifact: &EvidenceArtifact,
     ) -> Result<MoveAck, Self::Error>;
@@ -116,12 +130,16 @@ impl Scope {
             && candidate.start_authorized
             && candidate.row.state == WorkState::Pending
             && candidate.holder.is_none()
+            && candidate.claim.is_none()
     }
 
-    fn owns(&self, candidate: &ScopedRow) -> bool {
+    fn owns(&self, candidate: &ScopedRow, claim: &Claim) -> bool {
         self.matches_task(candidate)
             && candidate.row.state == WorkState::Claimed
             && candidate.holder.as_deref() == Some(self.worker.as_str())
+            && candidate.row.id == claim.row_id
+            && candidate.row.round == claim.round
+            && candidate.claim.as_ref() == Some(claim)
     }
 }
 
@@ -212,30 +230,27 @@ impl<T: CortexV2> ScopedCortex<T> {
         }
         let ack = self
             .transport
-            .post_claim(id, key)
+            .post_claim(id, offer.row.round, run_id, key)
             .map_err(CortexError::Transport)?;
-        if ack.id != id || ack.state != WorkState::Claimed {
-            return Err(CortexError::ClaimUnconfirmed);
-        }
-        let current = self
-            .transport
-            .get_row(id)
-            .map_err(CortexError::Transport)?
-            .ok_or(CortexError::ClaimUnconfirmed)?;
-        if current.row.id != id
-            || current.row.round != ack.round
-            || !self.scope.owns(&current)
-            || !current.start_authorized
+        if ack.state != WorkState::Claimed
+            || ack.claim.row_id != id
+            || ack.claim.round != offer.row.round
+            || ack.claim.run_id != run_id
+            || !valid_incarnation(ack.claim.incarnation)
         {
             return Err(CortexError::ClaimUnconfirmed);
         }
-        Ok(Claim {
-            row_id: id.into(),
-            run_id: run_id.into(),
-            round: ack.round,
-            // The wire round is zero-based. Journal incarnations are positive.
-            incarnation: u64::from(ack.round) + 1,
-        })
+        self.confirm_claim(&ack.claim)?;
+        Ok(ack.claim)
+    }
+
+    fn confirm_claim(&self, claim: &Claim) -> Result<(), CortexError<T::Error>> {
+        self.transport
+            .get_row(&claim.row_id)
+            .map_err(CortexError::Transport)?
+            .filter(|row| self.scope.owns(row, claim) && row.start_authorized)
+            .map(|_| ())
+            .ok_or(CortexError::ClaimUnconfirmed)
     }
 
     pub fn return_and_readback(
@@ -249,30 +264,29 @@ impl<T: CortexV2> ScopedCortex<T> {
             || !valid_v7(&claim.run_id)
             || !valid_v7(key)
             || key == claim.run_id
-            || claim.incarnation != u64::from(claim.round) + 1
+            || !valid_incarnation(claim.incarnation)
         {
             return Err(CortexError::InvalidRunIdentity);
         }
-        let id = claim.row_id.as_str();
         let row = self.read_same_round(claim)?;
         let expected = ReceiptProof {
             sha256: artifact.sha256,
             size,
         };
-        if row.row.state == WorkState::Returned {
-            return checked_return(row, expected);
+        if row.latest_return.is_some() {
+            return self.checked_return(row, claim, expected);
         }
-        if !self.scope.owns(&row) {
+        if !self.scope.owns(&row, claim) || !row.start_authorized {
             return Err(CortexError::ReturnUnconfirmed);
         }
         let ack = self
             .transport
-            .post_return(id, key, artifact)
+            .post_return(claim, key, artifact)
             .map_err(CortexError::Transport)?;
-        if ack.id != id || ack.round != claim.round || ack.state != WorkState::Returned {
+        if &ack.claim != claim || !matches!(ack.state, WorkState::Returned | WorkState::Accepted) {
             return Err(CortexError::ReturnUnconfirmed);
         }
-        checked_return(self.read_same_round(claim)?, expected)
+        self.checked_return(self.read_same_round(claim)?, claim, expected)
     }
 
     fn read_same_round(&self, claim: &Claim) -> Result<ScopedRow, CortexError<T::Error>> {
@@ -286,16 +300,26 @@ impl<T: CortexV2> ScopedCortex<T> {
             })
             .ok_or(CortexError::ReturnUnconfirmed)
     }
+
+    fn checked_return(
+        &self,
+        row: ScopedRow,
+        claim: &Claim,
+        expected: ReceiptProof,
+    ) -> Result<ReceiptProof, CortexError<T::Error>> {
+        row.latest_return
+            .filter(|proof| {
+                proof.claim == *claim
+                    && proof.author == self.scope.worker
+                    && proof.receipt == expected
+            })
+            .map(|proof| proof.receipt)
+            .ok_or(CortexError::ReturnUnconfirmed)
+    }
 }
 
-fn checked_return<E>(
-    row: ScopedRow,
-    expected: ReceiptProof,
-) -> Result<ReceiptProof, CortexError<E>> {
-    if row.row.state != WorkState::Returned || row.latest_return.as_ref() != Some(&expected) {
-        return Err(CortexError::ReturnUnconfirmed);
-    }
-    Ok(expected)
+fn valid_incarnation(incarnation: u64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&incarnation)
 }
 
 fn valid_scope_name(value: &str) -> bool {

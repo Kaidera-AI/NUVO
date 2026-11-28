@@ -75,6 +75,7 @@ pub struct WorkspaceGuard {
 struct Workspace {
     root_path: PathBuf,
     root: File,
+    private: Vec<File>,
     scope: Scope,
 }
 
@@ -94,14 +95,29 @@ impl WorkspaceGuard {
         write: &[Rule<'_>],
         protected: &[Rule<'_>],
     ) -> Result<Self, GuardRefusal> {
+        let root_handle = files::open_root(root, &[])?;
+        Self::from_directory(root, root_handle, read, write, protected, Vec::new())
+    }
+
+    /// Pin the workspace and exclude the admitted private objects by identity.
+    pub fn from_directory(
+        path: &Path,
+        root: File,
+        read: &[Rule<'_>],
+        write: &[Rule<'_>],
+        protected: &[Rule<'_>],
+        private: Vec<File>,
+    ) -> Result<Self, GuardRefusal> {
         let scope = Scope::new(read, write, protected)?;
-        let root_handle = files::open_root(root)?;
+        let workspace = Workspace {
+            root_path: path.to_owned(),
+            root,
+            private,
+            scope,
+        };
+        workspace.directory([])?;
         Ok(Self {
-            workspace: Arc::new(Workspace {
-                root_path: root.to_owned(),
-                root: root_handle,
-                scope,
-            }),
+            workspace: Arc::new(workspace),
         })
     }
 }

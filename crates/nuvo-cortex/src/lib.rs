@@ -16,6 +16,7 @@ pub enum WorkState {
     Pending,
     Claimed,
     Returned,
+    Accepted,
     Other,
 }
 
@@ -73,6 +74,6 @@ pub trait CortexClient {
 mod v2;
 
 pub use v2::{
-    CortexError, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MINE_PATH, MinePage,
-    MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow,
+    CommittedProof, CortexError, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass,
+    MINE_PATH, MinePage, MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow,
 };

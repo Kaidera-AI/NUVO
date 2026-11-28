@@ -53,6 +53,8 @@ impl Effect {
 /// The engine binds these calls to its current lease, turn and effect key.
 /// A successful commitment precedes every operation that can change bytes.
 pub trait EffectGate {
+    /// Screen private bytes without admitting them as a read or writing evidence.
+    fn screen_write(&mut self, previous: Option<&[u8]>, next: &[u8]) -> bool;
     fn commit_effect(&mut self, effect: &Effect) -> bool;
     fn confirm_effect(&mut self, effect: &Effect) -> bool;
 }
@@ -108,17 +110,29 @@ fn validate(file: &File, device: u64, directory_ok: bool) -> Result<Metadata> {
     Err(GuardRefusal::GuardDenied)
 }
 
-pub(crate) fn open_root(path: &Path) -> Result<File> {
+fn exclude_private(file: &File, private: &[File]) -> Result<()> {
+    let object = Object::from_file(file)?;
+    for forbidden in private {
+        if object == Object::from_file(forbidden)? {
+            return Err(GuardRefusal::CredentialPath);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn open_root(path: &Path, private: &[File]) -> Result<File> {
     let mut components = path.components();
     if components.next() != Some(Component::RootDir) {
         return Err(GuardRefusal::PathEscape);
     }
     let mut directory = File::from(fs::open("/", dir_flags(), Mode::empty()).map_err(map_open)?);
+    exclude_private(&directory, private)?;
     for part in components {
         let Component::Normal(name) = part else {
             return Err(GuardRefusal::PathEscape);
         };
         directory = open_directory(&directory, Path::new(name))?;
+        exclude_private(&directory, private)?;
     }
     if !metadata(&directory)?.is_dir() {
         return Err(GuardRefusal::PathEscape);
@@ -136,13 +150,13 @@ fn open_directory(parent: &File, name: &Path) -> Result<File> {
 }
 
 impl Workspace {
-    fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
-        let root = open_root(&self.root_path)?;
+    pub(crate) fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
+        let root = open_root(&self.root_path, &self.private)?;
         let identity = Object::from_file(&self.root)?;
         if Object::from_file(&root)? != identity {
             return Err(GuardRefusal::PathChanged);
         }
-        directory_from(root, parts)
+        directory_from(root, parts, &self.private)
     }
 
     fn parent<'a>(&self, path: &'a RelativePath) -> Result<(File, &'a str)> {
@@ -155,10 +169,13 @@ impl Workspace {
 fn directory_from<'a>(
     mut directory: File,
     parts: impl IntoIterator<Item = &'a str>,
+    private: &[File],
 ) -> Result<File> {
     let device = Object::from_file(&directory)?.device;
+    exclude_private(&directory, private)?;
     for name in parts {
         directory = open_directory(&directory, Path::new(name))?;
+        exclude_private(&directory, private)?;
         if Object::from_file(&directory)?.device != device {
             return Err(GuardRefusal::PathEscape);
         }
@@ -217,7 +234,7 @@ impl ReadRoot<'_> {
             .directory
             .try_clone()
             .map_err(|_| GuardRefusal::InputUnavailable)?;
-        let parent = directory_from(start, parts)?;
+        let parent = directory_from(start, parts, &self.workspace.private)?;
         let target = PinnedFile::open_at(&call, parent, name, OFlags::RDONLY, false)?;
         let content = target.read()?;
         let latest = self.workspace.directory(self.path.parts())?;
@@ -293,7 +310,10 @@ impl<'a> PinnedFile<'a> {
         allow_missing: bool,
     ) -> Result<Self> {
         let file = match open_file(&parent, name, access) {
-            Ok(file) => Some(file),
+            Ok(file) => {
+                exclude_private(&file, &call.workspace.private)?;
+                Some(file)
+            }
             Err(GuardRefusal::NotFound) if allow_missing => None,
             Err(error) => return Err(error),
         };
@@ -328,6 +348,7 @@ impl<'a> PinnedFile<'a> {
             (Ok(observed), Some(expected))
                 if Object::from_file(&observed)? == Object::from_file(expected)? =>
             {
+                exclude_private(expected, &self.call.workspace.private)?;
                 validate(expected, Object::from_file(&parent)?.device, false)?;
                 Ok(())
             }
@@ -376,6 +397,9 @@ impl AuthorizedCall {
                 continue;
             };
             let file = File::from(fd);
+            if exclude_private(&file, &self.workspace.private).is_err() {
+                continue;
+            }
             let Ok(info) = validate(&file, identity.device, true) else {
                 continue;
             };
@@ -434,6 +458,9 @@ impl PreparedWrite<'_> {
     pub fn apply(mut self, bytes: &[u8], journal: &mut impl EffectGate) -> Result<Effect> {
         if bytes.len() > MAX_FILE_BYTES {
             return Err(GuardRefusal::LimitExceeded);
+        }
+        if !journal.screen_write(self.previous.as_deref(), bytes) {
+            return Err(GuardRefusal::GuardDenied);
         }
         let effect = Effect {
             path: self.target.call.path().to_owned(),

@@ -169,7 +169,7 @@ struct Selection<'a> {
 fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
     provider: P,
     guard: WorkspaceGuard,
-    journal_root: &Path,
+    journal_root: std::fs::File,
     task: &Path,
     filter: ExclusionFilter,
     selection: Selection<'_>,
@@ -184,7 +184,7 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
     let text = String::from_utf8(admitted.snapshot().map_err(|_| RunError::Authority)?)
         .map_err(|_| RunError::Usage)?;
     let id = Uuid::now_v7().to_string();
-    let mut writer = Writer::acquire(
+    let mut writer = Writer::acquire_at(
         journal_root,
         json!({"mode":"standalone","run_id":id}),
         &utc_now().map_err(|_| RunError::Execution)?,

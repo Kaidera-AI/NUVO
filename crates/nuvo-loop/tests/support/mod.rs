@@ -7,8 +7,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 use nuvo_cortex::{
-    CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MinePage, MoveAck, ReceiptProof,
-    ScopedRow, WorkKind, WorkRow, WorkState,
+    Claim, CommittedProof, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MinePage,
+    MoveAck, ReceiptProof, ScopedRow, WorkKind, WorkRow, WorkState,
 };
 
 pub const RUN: &str = "01890abc-def0-7123-8abc-1234567890a1";
@@ -32,6 +32,7 @@ pub fn row(index: u64, kind: WorkKind) -> ScopedRow {
         role: ROLE.into(),
         assignee: Some(WORKER.into()),
         holder: None,
+        claim: None,
         start_authorized: true,
         created_order: index,
         latest_return: None,
@@ -54,6 +55,7 @@ pub struct CortexDouble {
     pub returns: u32,
     pub readback_round_offset: u32,
     pub revoke_after_claim: bool,
+    pub readback_incarnation_offset: u64,
 }
 
 impl CortexDouble {
@@ -65,6 +67,7 @@ impl CortexDouble {
             returns: 0,
             readback_round_offset: 0,
             revoke_after_claim: false,
+            readback_incarnation_offset: 0,
         }
     }
 }
@@ -90,10 +93,22 @@ impl CortexV2 for CortexDouble {
         {
             found.row.round += self.readback_round_offset;
         }
+        if let Some(found) = &mut row
+            && found.row.state == WorkState::Claimed
+            && let Some(claim) = &mut found.claim
+        {
+            claim.incarnation += self.readback_incarnation_offset;
+        }
         Ok(row)
     }
 
-    fn post_claim(&mut self, id: &str, key: &str) -> Result<MoveAck, Self::Error> {
+    fn post_claim(
+        &mut self,
+        id: &str,
+        round: u32,
+        run_id: &str,
+        key: &str,
+    ) -> Result<MoveAck, Self::Error> {
         self.claims += 1;
         assert_eq!(key, CLAIM_KEY);
         let row = self
@@ -101,24 +116,30 @@ impl CortexV2 for CortexDouble {
             .iter_mut()
             .find(|r| r.row.id == id)
             .ok_or(FixtureError::Missing)?;
-        if row.row.state != WorkState::Pending {
+        if row.row.state != WorkState::Pending || row.row.round != round {
             return Err(FixtureError::InvalidTransition);
         }
         row.row.state = WorkState::Claimed;
         row.holder = Some(WORKER.into());
+        let claim = Claim {
+            row_id: id.into(),
+            run_id: run_id.into(),
+            round,
+            incarnation: 23,
+        };
+        row.claim = Some(claim.clone());
         if self.revoke_after_claim {
             row.start_authorized = false;
         }
         Ok(MoveAck {
-            id: id.into(),
-            round: row.row.round,
+            claim,
             state: row.row.state,
         })
     }
 
     fn post_return(
         &mut self,
-        id: &str,
+        claim: &Claim,
         key: &str,
         artifact: &EvidenceArtifact,
     ) -> Result<MoveAck, Self::Error> {
@@ -127,9 +148,9 @@ impl CortexV2 for CortexDouble {
         let row = self
             .rows
             .iter_mut()
-            .find(|r| r.row.id == id)
+            .find(|r| r.row.id == claim.row_id)
             .ok_or(FixtureError::Missing)?;
-        if row.row.state != WorkState::Claimed {
+        if row.row.state != WorkState::Claimed || row.claim.as_ref() != Some(claim) {
             return Err(FixtureError::InvalidTransition);
         }
         let size = match &artifact.location {
@@ -152,13 +173,16 @@ impl CortexV2 for CortexDouble {
             }
         };
         row.row.state = WorkState::Returned;
-        row.latest_return = Some(ReceiptProof {
-            sha256: artifact.sha256,
-            size,
+        row.latest_return = Some(CommittedProof {
+            claim: claim.clone(),
+            author: WORKER.into(),
+            receipt: ReceiptProof {
+                sha256: artifact.sha256,
+                size,
+            },
         });
         Ok(MoveAck {
-            id: id.into(),
-            round: row.row.round,
+            claim: claim.clone(),
             state: row.row.state,
         })
     }

@@ -18,11 +18,17 @@ struct Proof {
     confirmations: usize,
     omit_input: bool,
     refuse_intent: bool,
+    refuse_screening: bool,
+    blocked_replacement: Option<Vec<u8>>,
     replace_input: bool,
     swap: Option<(PathBuf, PathBuf)>,
 }
 
 impl EffectGate for Proof {
+    fn screen_write(&mut self, _: Option<&[u8]>, next: &[u8]) -> bool {
+        !self.refuse_screening && self.blocked_replacement.as_deref() != Some(next)
+    }
+
     fn commit_effect(&mut self, _: &Effect) -> bool {
         self.intents += 1;
         if let Some((path, destination)) = self.swap.take() {
@@ -363,6 +369,89 @@ fn writing_identical_bytes_does_not_claim_a_new_effect() {
         tools.run(&guard, "one", Tool::Write { bytes: b"same".to_vec() }),
         Ok(Output::Write(effect)) if !effect.changed()
     ));
+    let proof = tools.into_evidence();
+    assert_eq!((proof.intents, proof.confirmations), (0, 0));
+}
+
+#[test]
+fn mutation_waits_for_private_byte_screening_before_intent() {
+    let (_temporary, root) = fixture();
+    fs::write(root.join("story"), b"fixture original").unwrap();
+    let guard = scoped(&root, &[], &[Rule::File("story")]);
+    let mut tools = Tools::new(Proof {
+        refuse_screening: true,
+        ..Proof::default()
+    });
+    let output = tools.run(
+        &guard,
+        "story",
+        Tool::Write {
+            bytes: b"replacement".to_vec(),
+        },
+    );
+    assert!(output.is_err());
+    assert_eq!(fs::read(root.join("story")).unwrap(), b"fixture original");
+    let proof = tools.into_evidence();
+    assert_eq!(
+        (proof.admissions, proof.intents, proof.confirmations),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn trusted_file_identity_is_protected_from_a_broad_scope() {
+    let (_temporary, root) = fixture();
+    let private = root.join("owner-profile.json");
+    fs::write(&private, b"{}").unwrap();
+    let wide = [Rule::Tree(".")];
+    let guard = WorkspaceGuard::from_directory(
+        &root,
+        fs::File::open(&root).unwrap(),
+        &wide,
+        &wide,
+        &[],
+        vec![fs::File::open(private).unwrap()],
+    )
+    .unwrap();
+    let mut tools = Tools::new(Proof::default());
+    assert!(tools.run(&guard, "owner-profile.json", Tool::Read).is_err());
+    if root.join("OWNER-PROFILE.JSON").exists() {
+        assert!(tools.run(&guard, "OWNER-PROFILE.JSON", Tool::Read).is_err());
+    }
+    assert!(
+        tools
+            .run(
+                &guard,
+                "owner-profile.json",
+                Tool::Write { bytes: Vec::new() }
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn assembled_edit_is_screened_before_intent() {
+    let (_temporary, root) = fixture();
+    fs::write(root.join("story"), b"prefix original suffix").unwrap();
+    let allow = [Rule::File("story")];
+    let guard = scoped(&root, &allow, &allow);
+    let mut tools = Tools::new(Proof {
+        blocked_replacement: Some(b"prefix proposed suffix".to_vec()),
+        ..Proof::default()
+    });
+    let result = tools.run(
+        &guard,
+        "story",
+        Tool::Edit {
+            old: "original".into(),
+            new: "proposed".into(),
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read(root.join("story")).unwrap(),
+        b"prefix original suffix"
+    );
     let proof = tools.into_evidence();
     assert_eq!((proof.intents, proof.confirmations), (0, 0));
 }

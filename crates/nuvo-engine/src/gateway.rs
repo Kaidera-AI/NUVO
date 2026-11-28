@@ -240,6 +240,14 @@ impl Evidence for CallEvidence<'_> {
 }
 
 impl EffectGate for CallEvidence<'_> {
+    fn screen_write(&mut self, previous: Option<&[u8]>, next: &[u8]) -> bool {
+        let filter = self.writer.filter();
+        previous
+            .into_iter()
+            .chain(std::iter::once(next))
+            .all(|bytes| filter.filter(Sink::Journal, bytes).is_ok())
+    }
+
     fn commit_effect(&mut self, effect: &Effect) -> bool {
         if self.effect.is_some() || !effect.changed() || self.verify_path(&effect.path).is_err() {
             return false;

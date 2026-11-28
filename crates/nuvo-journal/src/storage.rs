@@ -80,6 +80,17 @@ impl Writer {
         timestamp: &str,
         filter: ExclusionFilter,
     ) -> Result<Self, JournalError> {
+        let root = open(root, OPEN_DIRECTORY, Mode::empty()).map_err(storage_error)?;
+        Self::acquire_at(File::from(root), identity, timestamp, filter)
+    }
+
+    /// Use the caller's validated directory without resolving its name again.
+    pub fn acquire_at(
+        root: File,
+        identity: Value,
+        timestamp: &str,
+        filter: ExclusionFilter,
+    ) -> Result<Self, JournalError> {
         if !valid_identity(&identity) {
             return Err(JournalError::InvalidIdentity);
         }
@@ -90,8 +101,7 @@ impl Writer {
         // Integrated run IDs may use the contract's bare identifier grammar.
         // Use a prefix to keep any admitted identifier a single safe component.
         let name = format!("run-{run}");
-        let root = open(root, OPEN_DIRECTORY, Mode::empty()).map_err(storage_error)?;
-        let root = checked_directory(File::from(root))?;
+        let root = checked_directory(root)?;
         match mkdirat(&root, name.as_str(), DIRECTORY_MODE) {
             Ok(()) => root.sync_all()?,
             Err(Errno::EXIST) => {}
@@ -550,6 +560,32 @@ mod tests {
         assert_eq!(
             fs::read(opened.join(RECEIPT)).unwrap(),
             br#"{"fixture":true}"#
+        );
+    }
+}
+
+#[cfg(test)]
+mod root_handle_controls {
+    use super::*;
+
+    #[test]
+    fn writes_use_the_supplied_root_handle() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = File::open(directory.path()).unwrap();
+        let id = "01890abc-def0-7123-8abc-1234567890a1";
+        let writer = Writer::acquire_at(
+            root,
+            json!({"mode":"standalone","run_id":id}),
+            "2026-11-28T00:00:00Z",
+            ExclusionFilter::default(),
+        )
+        .unwrap();
+        assert_eq!(writer.generation(), 1);
+        assert!(
+            directory
+                .path()
+                .join(format!("run-{id}/journal.jsonl"))
+                .is_file()
         );
     }
 }

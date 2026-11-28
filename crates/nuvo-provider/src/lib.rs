@@ -96,11 +96,18 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResponseDisposition {
+    Final,
+    Continue,
+}
+
 pub struct ModelResponse {
     pub wire: WireFormat,
     pub provider: String,
     pub served_model: String,
     pub usage: Usage,
+    pub disposition: ResponseDisposition,
     /// Provider continuation for the engine. This payload is private.
     pub output: Value,
 }
@@ -206,6 +213,11 @@ impl<T: Transport, C: CredentialResolver> Provider for ProviderClient<'_, T, C> 
         })?;
         wire::decode(response, self.slot, credential.as_deref())
     }
+}
+
+/// The pinned W0 chosen-model field uses the contract ID grammar.
+pub fn is_chosen_model_id(value: &str) -> bool {
+    is_contract_id(value)
 }
 
 fn is_contract_id(value: &str) -> bool {

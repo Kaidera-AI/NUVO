@@ -71,14 +71,18 @@ impl ScopeRule {
 }
 
 pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Result<u8, RunError> {
-    let bytes = read_private(config_path, MAX_CONFIG)?;
+    let config = open_private(config_path)?;
+    let bytes = read_private(&config, MAX_CONFIG)?;
     let profile: Profile = serde_json::from_value(parse_unique(&bytes).ok_or(RunError::Config)?)
         .map_err(|_| RunError::Config)?;
     if profile.schema_version != 1 || profile.workspace == profile.journal_root {
         return Err(RunError::Config);
     }
-    open_absolute(&profile.workspace, true, false)?;
-    private_journal(&profile.journal_root)?;
+    if !nuvo_provider::is_chosen_model_id(&profile.requested_model) {
+        return Err(RunError::Config);
+    }
+    let workspace = open_absolute(&profile.workspace, true, false)?;
+    let journal = private_journal(&profile.journal_root)?;
     let catalogue_bytes =
         serde_json::to_vec(&profile.provider_catalogue).map_err(|_| RunError::Config)?;
     let catalogue = Catalogue::from_json(&catalogue_bytes).map_err(|_| RunError::Config)?;
@@ -88,15 +92,19 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
     let credential = profile
         .credential_file
         .as_deref()
-        .map(load_credential)
+        .map(|path| {
+            check_credential_name(path)?;
+            open_private(path)
+        })
         .transpose()?;
-    let filter = ExclusionFilter::new(credential.as_deref()).map_err(|_| RunError::Config)?;
-    let reference = credential.as_ref().map(|_| "admitted-provider-file");
+    let value = credential.as_ref().map(load_credential).transpose()?;
+    let filter = ExclusionFilter::new(value.as_deref()).map_err(|_| RunError::Config)?;
+    let reference = value.as_ref().map(|_| "admitted-provider-file");
     let resolver = BoundCredential {
         reference,
         slot: &profile.slot,
         destination,
-        value: credential.as_deref(),
+        value: value.as_deref(),
     };
     let transport = HttpTransport::new().map_err(|_| RunError::Config)?;
     let bound = ProviderClient::bind(
@@ -130,12 +138,21 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
     if let Some(token_path) = &profile.credential_file {
         protect(&mut protected, &profile.workspace, token_path, false)?;
     }
-    let guard = WorkspaceGuard::open(&profile.workspace, &read, &write, &protected)
-        .map_err(|_| RunError::Authority)?;
+    let mut private = vec![config, journal.try_clone().map_err(|_| RunError::Config)?];
+    private.extend(credential);
+    let guard = WorkspaceGuard::from_directory(
+        &profile.workspace,
+        workspace,
+        &read,
+        &write,
+        &protected,
+        private,
+    )
+    .map_err(|_| RunError::Authority)?;
     standalone(
         bound,
         guard,
-        &profile.journal_root,
+        journal,
         task,
         filter,
         Selection {
@@ -185,16 +202,22 @@ impl CredentialResolver for BoundCredential<'_> {
     }
 }
 
-fn load_credential(path: &Path) -> Result<String, RunError> {
+fn check_credential_name(path: &Path) -> Result<(), RunError> {
     // Credential custody uses a dedicated reference file.
     if path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_none_or(|name| name == ".env" || name.starts_with(".env."))
+        .is_none_or(|name| {
+            name.eq_ignore_ascii_case(".env") || name.to_ascii_lowercase().starts_with(".env.")
+        })
     {
         return Err(RunError::Config);
     }
-    let bytes = read_private(path, MAX_CREDENTIAL)?;
+    Ok(())
+}
+
+fn load_credential(file: &File) -> Result<String, RunError> {
+    let bytes = read_private(file, MAX_CREDENTIAL)?;
     let value = std::str::from_utf8(&bytes)
         .map_err(|_| RunError::Config)?
         .trim_end_matches(['\r', '\n']);
@@ -204,12 +227,16 @@ fn load_credential(path: &Path) -> Result<String, RunError> {
     Ok(value.to_owned())
 }
 
-fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>, RunError> {
+fn open_private(path: &Path) -> Result<File, RunError> {
     let file = open_absolute(path, false, false)?;
     let meta = file.metadata().map_err(|_| RunError::Config)?;
     if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7177 != 0 || meta.nlink() != 1 {
         return Err(RunError::Config);
     }
+    Ok(file)
+}
+
+fn read_private(file: &File, limit: u64) -> Result<Vec<u8>, RunError> {
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
@@ -220,13 +247,13 @@ fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>, RunError> {
     Ok(bytes)
 }
 
-fn private_journal(path: &Path) -> Result<(), RunError> {
+pub(super) fn private_journal(path: &Path) -> Result<File, RunError> {
     let directory = open_absolute(path, true, true)?;
     let meta = directory.metadata().map_err(|_| RunError::Config)?;
     if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7077 != 0 {
         return Err(RunError::Config);
     }
-    Ok(())
+    Ok(directory)
 }
 
 fn open_absolute(path: &Path, directory: bool, create_final: bool) -> Result<File, RunError> {

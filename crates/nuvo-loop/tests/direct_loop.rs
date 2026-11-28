@@ -166,3 +166,20 @@ fn revoked_start_authority_between_claim_and_readback_prevents_turn() {
     assert_eq!((double.claims, double.returns), (1, 0));
     assert!(engine.turns.is_empty());
 }
+
+#[test]
+fn a_different_incarnation_cannot_release_a_turn_or_return() {
+    let mut double = CortexDouble::new(vec![row(1, WorkKind::Act)]);
+    double.readback_incarnation_offset = 1;
+    let scope = Scope::new(PROJECT, ROLE, WORKER).unwrap();
+    let mut loop_ = DirectLoop::new(ScopedCortex::new(scope, double), Engine::default());
+    assert!(matches!(
+        loop_.run_once(RunMode::DirectCortex, DirectRequest::Next),
+        Err(LoopError::Cortex(
+            nuvo_cortex::CortexError::ClaimUnconfirmed
+        ))
+    ));
+    let (client, engine) = loop_.into_parts();
+    assert!(engine.turns.is_empty());
+    assert_eq!(client.into_transport().returns, 0);
+}
