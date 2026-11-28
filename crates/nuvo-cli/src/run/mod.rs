@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 #[cfg(feature = "engine-fixture")]
 mod fixture;
+mod live;
 mod profile;
 
 enum Mode {
@@ -150,13 +151,14 @@ fn execute(args: Args) -> Result<u8, RunError> {
             &task,
             args.skill.as_deref(),
         ),
-        Mode::Queue => Err(RunError::Contract),
-        Mode::Exact(row) => {
-            // Validation is complete before a future admitted Cortex backend
-            // can receive this exact row. The public transport is unavailable.
-            drop(row);
-            Err(RunError::Contract)
-        }
+        Mode::Queue => profile::run_direct(
+            args.config.as_deref().ok_or(RunError::Contract)?,
+            nuvo_loop::DirectRequest::Next,
+        ),
+        Mode::Exact(row) => profile::run_direct(
+            args.config.as_deref().ok_or(RunError::Contract)?,
+            nuvo_loop::DirectRequest::Exact(row),
+        ),
     }
 }
 
@@ -176,15 +178,7 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
     filter: ExclusionFilter,
     selection: Selection<'_>,
 ) -> Result<u8, RunError> {
-    let path = task.to_str().ok_or(RunError::Usage)?;
-    let admitted = guard
-        .authorize(Request {
-            operation: FileOperation::Read,
-            path: path.to_owned(),
-        })
-        .map_err(|_| RunError::Authority)?;
-    let text = String::from_utf8(admitted.snapshot().map_err(|_| RunError::Authority)?)
-        .map_err(|_| RunError::Usage)?;
+    let text = task_text(&guard, task)?;
     let id = Uuid::now_v7().to_string();
     let mut writer = Writer::acquire_at(
         journal_root,
@@ -219,6 +213,18 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
         }
         RunOutcome::Parked => Err(RunError::Held),
     }
+}
+
+fn task_text(guard: &WorkspaceGuard, task: &Path) -> Result<String, RunError> {
+    let path = task.to_str().ok_or(RunError::Usage)?;
+    let admitted = guard
+        .authorize(Request {
+            operation: FileOperation::Read,
+            path: path.to_owned(),
+        })
+        .map_err(|_| RunError::Authority)?;
+    String::from_utf8(admitted.snapshot().map_err(|_| RunError::Authority)?)
+        .map_err(|_| RunError::Usage)
 }
 
 fn output(receipt: &SealedReceipt, newline: bool) -> Result<(), RunError> {

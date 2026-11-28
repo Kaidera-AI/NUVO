@@ -870,6 +870,14 @@ dependencies = [
 [[package]]
 name = "nuvo-cortex"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+]
 
 [[package]]
 name = "nuvo-engine"

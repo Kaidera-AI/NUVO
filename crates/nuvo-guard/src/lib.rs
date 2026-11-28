@@ -68,6 +68,7 @@ pub struct Request {
     pub path: String,
 }
 
+#[derive(Clone)]
 pub struct WorkspaceGuard {
     workspace: Arc<Workspace>,
 }

@@ -74,6 +74,7 @@ pub trait CortexClient {
 mod v2;
 
 pub use v2::{
-    CommittedProof, CortexError, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass,
-    MINE_PATH, MinePage, MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow,
+    CommittedProof, CortexError, CortexHttp, CortexV2, EvidenceArtifact, EvidenceLocation,
+    HandoffClass, HttpError, HttpsTransport, MINE_PATH, MinePage, MoveAck, ReceiptProof, Scope,
+    ScopedCortex, ScopedRow,
 };

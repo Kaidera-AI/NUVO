@@ -14,15 +14,15 @@ name = "nuvo"
 path = "src/main.rs"
 
 [features]
-engine-fixture = ["dep:base64", "dep:nuvo-cortex", "dep:nuvo-loop"]
+engine-fixture = []
 
 [dependencies]
-base64 = { version = "0.22", optional = true }
-nuvo-cortex = { path = "../nuvo-cortex", optional = true }
+base64 = "0.22"
+nuvo-cortex = { path = "../nuvo-cortex" }
 nuvo-engine = { path = "../nuvo-engine" }
 nuvo-guard = { path = "../nuvo-guard" }
 nuvo-journal = { path = "../nuvo-journal" }
-nuvo-loop = { path = "../nuvo-loop", optional = true }
+nuvo-loop = { path = "../nuvo-loop" }
 nuvo-provider = { path = "../nuvo-provider" }
 nuvo-receipt = { path = "../nuvo-receipt" }
 nuvo-secrets = { path = "../nuvo-secrets" }

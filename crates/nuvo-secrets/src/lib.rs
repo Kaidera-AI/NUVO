@@ -46,7 +46,7 @@ pub enum FilterError {
     InvalidJson(Sink),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ExclusionFilter {
     resolved: Vec<Vec<u8>>,
 }

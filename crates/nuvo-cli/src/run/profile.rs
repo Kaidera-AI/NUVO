@@ -8,9 +8,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use nuvo_cortex::{CortexHttp, Scope};
 use nuvo_engine::SkillRoot;
 use nuvo_guard::{Rule, WorkspaceGuard};
 use nuvo_journal::parse_unique;
+use nuvo_loop::DirectRequest;
 use nuvo_provider::{Catalogue, CredentialResolver, HttpTransport, ProviderClient, Url};
 use nuvo_secrets::ExclusionFilter;
 use rustix::{
@@ -22,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{RunError, Selection, standalone};
+use super::{RunError, Selection, live, standalone};
 
 const MAX_CONFIG: u64 = 256 * 1024;
 const MAX_CREDENTIAL: u64 = 4096;
@@ -54,6 +56,7 @@ struct Profile {
     credential_file: Option<PathBuf>,
     skills_root: Option<String>,
     skills_lock_sha256: Option<String>,
+    cortex: Option<live::Admission>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +76,22 @@ impl ScopeRule {
 }
 
 pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Result<u8, RunError> {
+    run_profile(config_path, Entry::Standalone { task, skill })
+}
+
+pub(super) fn run_direct(config_path: &Path, request: DirectRequest) -> Result<u8, RunError> {
+    run_profile(config_path, Entry::Direct(request))
+}
+
+enum Entry<'a> {
+    Standalone {
+        task: &'a Path,
+        skill: Option<&'a str>,
+    },
+    Direct(DirectRequest),
+}
+
+fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
     let config = open_private(config_path)?;
     let bytes = read_private(&config, MAX_CONFIG)?;
     let profile: Profile = serde_json::from_value(parse_unique(&bytes).ok_or(RunError::Config)?)
@@ -86,6 +105,23 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
     if !nuvo_provider::is_chosen_model_id(&profile.requested_model) {
         return Err(RunError::Config);
     }
+    let direct = match &entry {
+        Entry::Direct(_) => Some(profile.cortex.as_ref().ok_or(RunError::Contract)?),
+        Entry::Standalone { .. } => None,
+    };
+    let cortex_file = direct
+        .map(|admission| {
+            if !admission.exclusive_round
+                || admission.binding_generation == 0
+                || profile.credential_file.as_ref() == Some(&admission.token_file)
+                || &admission.token_file == config_path
+            {
+                return Err(RunError::Authority);
+            }
+            check_credential_name(&admission.token_file)?;
+            open_private(&admission.token_file)
+        })
+        .transpose()?;
     let workspace = WorkspaceGuard::open_workspace_directory(&profile.workspace)
         .map_err(RunError::Workspace)?;
     let journal = private_journal(&profile.journal_root)?;
@@ -104,7 +140,12 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
         })
         .transpose()?;
     let value = credential.as_ref().map(load_credential).transpose()?;
-    let filter = ExclusionFilter::new(value.as_deref()).map_err(|_| RunError::Config)?;
+    let cortex_token = cortex_file.as_ref().map(load_credential).transpose()?;
+    if cortex_token.is_some() && cortex_token == value {
+        return Err(RunError::Authority);
+    }
+    let filter = ExclusionFilter::new(value.as_deref().into_iter().chain(cortex_token.as_deref()))
+        .map_err(|_| RunError::Config)?;
     let reference = value.as_ref().map(|_| "admitted-provider-file");
     let resolver = BoundCredential {
         reference,
@@ -144,8 +185,17 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
     if let Some(token_path) = &profile.credential_file {
         protect(&mut protected, &profile.workspace, token_path, false)?;
     }
+    if let Some(admission) = direct {
+        protect(
+            &mut protected,
+            &profile.workspace,
+            &admission.token_file,
+            false,
+        )?;
+    }
     let mut private = vec![config, journal.try_clone().map_err(|_| RunError::Config)?];
     private.extend(credential);
+    private.extend(cortex_file);
     let guard = WorkspaceGuard::from_directory(
         &profile.workspace,
         workspace,
@@ -155,18 +205,17 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
         private,
     )
     .map_err(|_| RunError::Authority)?;
-    standalone(
-        bound,
-        guard,
-        journal,
-        task,
-        filter,
-        Selection {
-            wire,
-            provider: provider_label,
-            model: &profile.requested_model,
-            profile: Some(Sha256::digest(&bytes).into()),
-            skill: skill.map(|slug| {
+    let digest = Sha256::digest(&bytes).into();
+    let mut selection = Selection {
+        wire,
+        provider: provider_label,
+        model: &profile.requested_model,
+        profile: Some(digest),
+        skill: None,
+    };
+    match entry {
+        Entry::Standalone { task, skill } => {
+            selection.skill = skill.map(|slug| {
                 (
                     profile.skills_root.as_deref().map(|path| SkillRoot {
                         path,
@@ -174,9 +223,27 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
                     }),
                     slug,
                 )
-            }),
-        },
-    )
+            });
+            standalone(bound, guard, journal, task, filter, selection)
+        }
+        Entry::Direct(request) => {
+            let admission = direct.ok_or(RunError::Contract)?;
+            let scope = Scope::new(&admission.project, &admission.role, &admission.worker)
+                .ok_or(RunError::Authority)?;
+            let token = cortex_token.as_deref().ok_or(RunError::Authority)?;
+            let client = CortexHttp::connect(
+                &admission.endpoint,
+                scope.clone(),
+                &admission.worker_id,
+                admission.act_tasks.keys().cloned().collect(),
+                &admission.expires_utc,
+                token,
+            )
+            .map_err(|_| RunError::Authority)?;
+            let driver = live::Driver::new(bound, guard, journal, admission, filter, selection);
+            live::run(request, scope, client, driver)
+        }
+    }
 }
 
 fn protect<'a>(

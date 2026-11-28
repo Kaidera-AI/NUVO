@@ -94,6 +94,7 @@ pub trait CortexV2 {
     ) -> Result<MoveAck, Self::Error>;
 }
 
+#[derive(Clone)]
 pub struct Scope {
     project: String,
     role: String,
@@ -345,3 +346,6 @@ fn valid_row_id(value: &str) -> bool {
 fn valid_v7(value: &str) -> bool {
     valid_row_id(value) && value.as_bytes()[14] == b'7' && b"89ab".contains(&value.as_bytes()[19])
 }
+
+mod https;
+pub use https::{CortexHttp, HttpError, HttpsTransport};
