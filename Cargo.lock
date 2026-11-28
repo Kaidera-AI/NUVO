@@ -863,6 +863,9 @@ dependencies = [
 [[package]]
 name = "nuvo-loop"
 version = "0.1.0"
+dependencies = [
+ "nuvo-cortex",
+]
 
 [[package]]
 name = "nuvo-provider"

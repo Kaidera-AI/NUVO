@@ -69,3 +69,10 @@ pub trait CortexClient {
         idempotency_key: &str,
     ) -> Result<CommittedReturn, Self::Error>;
 }
+
+mod v2;
+
+pub use v2::{
+    CortexError, CortexV2, EvidenceArtifact, EvidenceLocation, HandoffClass, MINE_PATH, MinePage,
+    MoveAck, ReceiptProof, Scope, ScopedCortex, ScopedRow,
+};

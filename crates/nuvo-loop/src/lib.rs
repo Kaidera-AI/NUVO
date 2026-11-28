@@ -17,3 +17,9 @@ pub trait WorkLoop {
 
     fn run_once(&mut self, mode: RunMode, work: Self::Work) -> Result<Self::Outcome, Self::Error>;
 }
+
+mod direct;
+
+pub use direct::{
+    DirectLoop, DirectRequest, LoopError, LoopOutcome, PreparedClaim, PreparedReturn, RunDriver,
+};
