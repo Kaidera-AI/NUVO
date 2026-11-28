@@ -306,7 +306,7 @@ fn pre_seal_missing_file_fact_fails_even_with_contiguous_events_and_successful_r
 
 #[test]
 fn expiry_on_either_side_of_terminal_preserves_the_recovered_journal() {
-    for open_checks in [1, 2, 3] {
+    for open_checks in [1usize, 2, 3] {
         let root = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
