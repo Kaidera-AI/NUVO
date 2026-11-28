@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, fs, os::unix::fs::symlink, path::Path, rc::Rc};
 
-use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, utc_now};
+use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
 use nuvo_guard::{GuardRefusal, Rule, WorkspaceGuard};
 use nuvo_journal::Writer;
 use nuvo_provider::{ModelRequest, ModelResponse, Provider, Refusal, Usage, WireFormat};
@@ -105,6 +105,12 @@ impl Fixture {
         fs::write(directory.join("SKILL.md"), body).unwrap();
     }
 
+    fn lock_digest(&self, path: &str) -> Option<String> {
+        fs::read(self.root.join(path).join("skills-lock.json"))
+            .ok()
+            .map(|lock| format!("{:x}", Sha256::digest(lock)))
+    }
+
     fn write_lock(&self, root: &str, hash: &str) {
         let root = self.root.join(root);
         fs::create_dir_all(&root).unwrap();
@@ -134,8 +140,13 @@ fn refuse(
     expected: &str,
 ) {
     let mut writer = fixture.writer();
+    let lock_digest = root.and_then(|path| fixture.lock_digest(path));
+    let source = root.map(|path| SkillRoot {
+        path,
+        lock_sha256: lock_digest.as_deref(),
+    });
     let outcome = engine
-        .run_with_skill(&mut writer, input(), root, slug)
+        .run_with_skill(&mut writer, input(), source, slug)
         .unwrap();
     assert!(matches!(outcome, RunOutcome::Failed(_)));
     assert!(fixture.calls.borrow().is_empty());
@@ -170,7 +181,15 @@ fn named_skill_is_supplied_and_receipt_binds_its_load_and_drop() {
     let mut writer = f.writer();
     let outcome = f
         .engine(&[Rule::Tree("skills")], &[], false)
-        .run_with_skill(&mut writer, input(), Some("skills"), SLUG)
+        .run_with_skill(
+            &mut writer,
+            input(),
+            Some(SkillRoot {
+                path: "skills",
+                lock_sha256: f.lock_digest("skills").as_deref(),
+            }),
+            SLUG,
+        )
         .unwrap();
     let RunOutcome::Completed(receipt) = outcome else {
         panic!("expected a completed task");
@@ -323,7 +342,15 @@ fn excluded_content_never_reaches_provider_and_failure_drops_valid_context() {
     let mut writer = f.writer();
     let outcome = f
         .engine(&[Rule::Tree("skills")], &[], true)
-        .run_with_skill(&mut writer, input(), Some("skills"), SLUG)
+        .run_with_skill(
+            &mut writer,
+            input(),
+            Some(SkillRoot {
+                path: "skills",
+                lock_sha256: f.lock_digest("skills").as_deref(),
+            }),
+            SLUG,
+        )
         .unwrap();
     assert!(matches!(outcome, RunOutcome::Failed(_)));
     assert_eq!(
@@ -399,4 +426,62 @@ fn pinned_source_refuses_a_replacement_root_and_writable_pins() {
             .snapshot("skills-lock.json"),
         Err(GuardRefusal::GuardDenied),
     );
+}
+
+#[test]
+fn profile_must_pin_the_lock_before_its_entries_are_trusted() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let mut writer = f.writer();
+    let mut engine = f.engine(&[Rule::Tree("skills")], &[], false);
+    let result = engine
+        .run_with_skill(
+            &mut writer,
+            input(),
+            Some(SkillRoot {
+                path: "skills",
+                lock_sha256: None,
+            }),
+            SLUG,
+        )
+        .unwrap();
+    assert!(matches!(result, RunOutcome::Failed(_)));
+    assert_eq!(
+        events(&writer, "refused")[0]["data"]["code"],
+        "skill_pin_missing"
+    );
+    assert!(events(&writer, "skill_loaded").is_empty());
+    assert!(f.calls.borrow().is_empty());
+}
+
+#[test]
+fn replacing_the_lock_and_body_together_cannot_change_the_admitted_pin() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let lock_sha256 = f.lock_digest("skills").unwrap();
+    let replacement = "Synthetic replacement under a different lock.";
+    f.write_skill("skills", replacement);
+    f.write_lock("skills", &hash(replacement));
+    let mut writer = f.writer();
+    let result = f
+        .engine(&[Rule::Tree("skills")], &[], false)
+        .run_with_skill(
+            &mut writer,
+            input(),
+            Some(SkillRoot {
+                path: "skills",
+                lock_sha256: Some(&lock_sha256),
+            }),
+            SLUG,
+        )
+        .unwrap();
+    assert!(matches!(result, RunOutcome::Failed(_)));
+    assert_eq!(
+        events(&writer, "refused")[0]["data"]["code"],
+        "skill_pin_mismatch"
+    );
+    assert!(events(&writer, "skill_loaded").is_empty());
+    assert!(f.calls.borrow().is_empty());
 }

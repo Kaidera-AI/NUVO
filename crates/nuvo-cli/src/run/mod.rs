@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use nuvo_engine::{NativeEngine, RunInput, RunOutcome, utc_now};
+use nuvo_engine::{NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
 use nuvo_guard::{FileOperation, Guard, Request, WorkspaceGuard};
 use nuvo_journal::Writer;
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
@@ -163,7 +163,7 @@ struct Selection<'a> {
     provider: &'a str,
     model: &'a str,
     profile: Option<[u8; 32]>,
-    skill: Option<(Option<&'a str>, &'a str)>,
+    skill: Option<(Option<SkillRoot<'a>>, &'a str)>,
 }
 
 fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(

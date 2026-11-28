@@ -16,6 +16,13 @@ pub trait SkillFiles {
     fn drop_skill(&mut self, skill: Self::LoadedSkill) -> Result<(), Self::Error>;
 }
 
+/// Taken from the admitted binding or owner-only local profile.
+#[derive(Clone, Copy)]
+pub struct SkillRoot<'a> {
+    pub path: &'a str,
+    pub lock_sha256: Option<&'a str>,
+}
+
 pub struct LoadedSkill {
     pub sha256: String,
     pub body: String,
@@ -44,7 +51,7 @@ impl Refusal {
 
 pub fn load(
     guard: &WorkspaceGuard,
-    root: Option<&str>,
+    source: Option<SkillRoot<'_>>,
     slug: &str,
     filter: &ExclusionFilter,
 ) -> Result<LoadedSkill, Refusal> {
@@ -62,9 +69,12 @@ pub fn load(
     filter
         .check_bytes(Sink::Journal, slug.as_bytes())
         .map_err(|_| Refusal::LoadFailed)?;
-    let root = guard
-        .pin_read_root(root.ok_or(Refusal::PathDenied)?)
-        .map_err(path_error)?;
+    let source = source.ok_or(Refusal::PathDenied)?;
+    let root = guard.pin_read_root(source.path).map_err(path_error)?;
+    let lock_pin = source
+        .lock_sha256
+        .filter(|value| valid_pin(value))
+        .ok_or(Refusal::MissingPin)?;
     let lock = root.snapshot("skills-lock.json").map_err(|error| {
         if error == GuardRefusal::NotFound {
             Refusal::MissingPin
@@ -72,18 +82,19 @@ pub fn load(
             path_error(error)
         }
     })?;
+    filter
+        .check_bytes(Sink::Journal, &lock)
+        .map_err(|_| Refusal::LoadFailed)?;
+    if format!("{:x}", Sha256::digest(&lock)) != lock_pin {
+        return Err(Refusal::PinMismatch);
+    }
     let lock = parse_unique(&lock).ok_or(Refusal::MissingPin)?;
     if lock["version"].as_u64() != Some(2) {
         return Err(Refusal::MissingPin);
     }
     let pin = lock["skills"][slug]["computedHash"]
         .as_str()
-        .filter(|pin| {
-            pin.len() == 64
-                && pin
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
+        .filter(|pin| valid_pin(pin))
         .ok_or(Refusal::MissingPin)?;
 
     let bytes = root
@@ -101,6 +112,13 @@ pub fn load(
         return Err(Refusal::LoadFailed);
     }
     Ok(LoadedSkill { sha256, body })
+}
+
+fn valid_pin(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn path_error(error: GuardRefusal) -> Refusal {

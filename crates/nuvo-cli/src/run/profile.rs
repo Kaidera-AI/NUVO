@@ -8,6 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use nuvo_engine::SkillRoot;
 use nuvo_guard::{Rule, WorkspaceGuard};
 use nuvo_journal::parse_unique;
 use nuvo_provider::{Catalogue, CredentialResolver, HttpTransport, ProviderClient, Url};
@@ -52,6 +53,7 @@ struct Profile {
     protected: Vec<ScopeRule>,
     credential_file: Option<PathBuf>,
     skills_root: Option<String>,
+    skills_lock_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -160,7 +162,15 @@ pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Resul
             provider: provider_label,
             model: &profile.requested_model,
             profile: Some(Sha256::digest(&bytes).into()),
-            skill: skill.map(|slug| (profile.skills_root.as_deref(), slug)),
+            skill: skill.map(|slug| {
+                (
+                    profile.skills_root.as_deref().map(|path| SkillRoot {
+                        path,
+                        lock_sha256: profile.skills_lock_sha256.as_deref(),
+                    }),
+                    slug,
+                )
+            }),
         },
     )
 }

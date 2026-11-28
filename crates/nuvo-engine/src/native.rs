@@ -8,7 +8,7 @@ use nuvo_journal::{JournalError, Writer};
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
 use nuvo_receipt::{ReceiptError, SealedReceipt, finish};
 use nuvo_secrets::Sink;
-use nuvo_skills::LoadedSkill;
+use nuvo_skills::{LoadedSkill, SkillRoot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -80,13 +80,13 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         self.run_task(writer, input, None)
     }
 
-    /// The admission must supply the trusted root and the task's named slug.
+    /// The admission must supply the trusted root, lock digest and named slug.
     /// The engine will refuse an absent root when a skill is requested.
     pub fn run_with_skill(
         &mut self,
         writer: &mut Writer,
         input: RunInput<'_>,
-        trusted_root: Option<&str>,
+        trusted_root: Option<SkillRoot<'_>>,
         slug: &str,
     ) -> Result<RunOutcome, EngineError> {
         self.run_task(writer, input, Some((trusted_root, slug)))
@@ -96,7 +96,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         &mut self,
         writer: &mut Writer,
         input: RunInput<'_>,
-        skill: Option<(Option<&str>, &str)>,
+        skill: Option<(Option<SkillRoot<'_>>, &str)>,
     ) -> Result<RunOutcome, EngineError> {
         let run_started = Instant::now();
         prepare(writer, &input)?;

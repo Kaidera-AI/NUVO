@@ -21,3 +21,5 @@ mod gateway;
 mod native;
 
 pub use native::{EngineError, NativeEngine, RunInput, RunOutcome, utc_now};
+
+pub use nuvo_skills::SkillRoot;
