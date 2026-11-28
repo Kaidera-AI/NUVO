@@ -1,0 +1,143 @@
+# Copyright 2026 Kaidera AI
+# SPDX-License-Identifier: Apache-2.0
+# Manual preparation. Signing and publication require separate release gates.
+name: NUVO 0.1.0 release preparation
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full reviewed source commit for both native targets
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NUVO_VERSION: "0.1.0"
+  NUVO_COMMIT: ${{ inputs.commit }}
+
+jobs:
+  build:
+    name: Build candidate (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Validate the source pin
+        shell: bash
+        run: |
+          [[ "$NUVO_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Verify native build identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NUVO_COMMIT"
+          rustup toolchain install --profile minimal --no-self-update
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+      - name: Build the release CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          cargo build --locked --release --bin nuvo --target "$TARGET"
+          test "$("./target/$TARGET/release/nuvo" --version)" = "nuvo $NUVO_VERSION"
+      - name: Prepare build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir payload out
+          install -m 0755 "target/$TARGET/release/nuvo" payload/nuvo
+          install -m 0644 LICENSE NOTICE payload/
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          binary = Path("payload/nuvo").read_bytes()
+          metadata = dict(
+              version=os.environ["NUVO_VERSION"],
+              commit=os.environ["NUVO_COMMIT"],
+              target=os.environ["TARGET"],
+              nuvo_sha256=hashlib.sha256(binary).hexdigest(),
+          )
+          Path("payload/release.json").write_text(json.dumps(metadata, sort_keys=True) + "\n")
+          PY
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu)
+              epoch="$(git show -s --format=%ct HEAD)"
+              tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+                -C payload -cf - LICENSE NOTICE nuvo release.json \
+                | gzip -n > "out/nuvo-$NUVO_VERSION-x86_64-linux.tar.gz"
+              cp payload/release.json out/linux-build.json
+              ;;
+            aarch64-apple-darwin)
+              # Candidate input for the D419/D421 Option A Mac handover.
+              # Only the signed and stapled bundle may become the final ZIP.
+              tar -C payload -czf out/macos-arm64-unsigned-candidate.tar.gz LICENSE NOTICE nuvo release.json
+              cp payload/release.json out/macos-unsigned-build.json
+              ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: candidate-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  assemble-reviewed-release:
+    # Draft placeholder for the approved private, receipt-bound transfer.
+    # Hosted CI neither signs nor notarizes and publishes no release or tap.
+    if: ${{ false }}
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Receive reviewed artifacts
+        shell: bash
+        run: |
+          # D419/D421 Option A, local-only Mac signing account.
+          # Admit the separately pinned unsigned arm64 input there, sign
+          # Nuvo.app inside out, notarize, staple, verify, and only then archive.
+          # Produce the final arm64 ZIP and a source-bound signing receipt.
+          # Replace this stop only with the approved transfer and receipt check.
+          exit 1
+      - name: Assemble the final SHA256SUMS after signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd reviewed-release
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          for receipt, target in (
+              ("linux-build.json", "x86_64-unknown-linux-gnu"),
+              ("macos-signed-build.json", "aarch64-apple-darwin"),
+          ):
+              data = json.loads(Path(receipt).read_text())
+              assert data["version"] == os.environ["NUVO_VERSION"]
+              assert data["commit"] == os.environ["NUVO_COMMIT"]
+              assert data["target"] == target
+          PY
+          sha256sum "nuvo-$NUVO_VERSION-x86_64-linux.tar.gz" \
+            "nuvo-$NUVO_VERSION-arm64-macos.zip" install.sh > SHA256SUMS
+      - name: Bind the release approval signature
+        shell: bash
+        run: |
+          # D135/D417. The CTO signs this exact file list using the dedicated
+          # NUVO Ed25519 key outside CI. Verify SHA256SUMS.sig and both digests
+          # before installation tests. A keyless placeholder cannot sign.
+          exit 1

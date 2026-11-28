@@ -1,0 +1,27 @@
+[
+  {
+    "label": "objects",
+    "location": "https://objects.githubusercontent.com/fixture/archive?proof=synthetic",
+    "next_host": "objects.githubusercontent.com"
+  },
+  {
+    "label": "release-assets",
+    "location": "https://release-assets.githubusercontent.com/fixture/archive?proof=synthetic",
+    "next_host": "release-assets.githubusercontent.com"
+  },
+  {
+    "label": "third-host",
+    "location": "https://unapproved.githubusercontent.com/fixture/archive?proof=synthetic",
+    "next_host": null
+  },
+  {
+    "label": "host-suffix",
+    "location": "https://objects.githubusercontent.com.fixture.invalid/archive",
+    "next_host": null
+  },
+  {
+    "label": "userinfo",
+    "location": "https://fixture@objects.githubusercontent.com/archive",
+    "next_host": null
+  }
+]
