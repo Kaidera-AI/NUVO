@@ -3,11 +3,20 @@
 
 use std::{env, ffi::OsStr, process::ExitCode};
 
+#[cfg(feature = "engine-fixture")]
+mod engine_fixture;
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() == Some(OsStr::new("--version")) && args.next().is_none() {
+    let command = args.next();
+    if command.as_deref() == Some(OsStr::new("--version")) && args.next().is_none() {
         println!("nuvo {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+
+    #[cfg(feature = "engine-fixture")]
+    if command.as_deref() == Some(OsStr::new("__engine-fixture")) {
+        return engine_fixture::dispatch(args);
     }
 
     eprintln!("Usage: nuvo --version");

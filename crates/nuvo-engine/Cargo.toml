@@ -8,3 +8,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+nuvo-guard = { path = "../nuvo-guard" }
+nuvo-journal = { path = "../nuvo-journal" }
+nuvo-provider = { path = "../nuvo-provider" }
+nuvo-receipt = { path = "../nuvo-receipt" }
+nuvo-secrets = { path = "../nuvo-secrets" }
+nuvo-tools = { path = "../nuvo-tools" }
+serde_json = "1.0"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting"] }
+uuid = { version = "1.29", features = ["v7"] }
