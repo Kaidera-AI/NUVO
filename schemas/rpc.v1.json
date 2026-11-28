@@ -1,0 +1,1158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kaidera.invalid/nuvo/v1/rpc.v1.json",
+  "title": "NUVO v1 KOS JSON-RPC message",
+  "description": "One JSON-RPC 2.0 message on stdio. These method names describe the NUVO/KOS profile, not general Codex app-server compatibility.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "method": {
+          "const": "thread/start"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "command_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "start",
+                "resume"
+              ]
+            },
+            "identity": {
+              "$ref": "#/$defs/integrated-identity"
+            },
+            "scope": {
+              "type": "object",
+              "properties": {
+                "profile_sha256": {
+                  "$ref": "events.v1.json#/$defs/sha256"
+                },
+                "provider_slot": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "provider_credential_ref": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "read_set": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "events.v1.json#/$defs/path"
+                  }
+                },
+                "write_set": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "events.v1.json#/$defs/path"
+                  }
+                },
+                "skills_root_ref": {
+                  "$ref": "events.v1.json#/$defs/id"
+                }
+              },
+              "required": [
+                "profile_sha256",
+                "provider_slot",
+                "provider_credential_ref",
+                "read_set",
+                "write_set"
+              ],
+              "additionalProperties": false
+            },
+            "claim": {
+              "$ref": "events.v1.json#/$defs/claim-proof"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "bootstrap_nonce": {
+                  "$ref": "events.v1.json#/$defs/uuidv7"
+                },
+                "required": {
+                  "$ref": "events.v1.json#/$defs/capability-set"
+                },
+                "expected_build": {
+                  "$ref": "events.v1.json#/$defs/build-identity"
+                }
+              },
+              "required": [
+                "bootstrap_nonce",
+                "required",
+                "expected_build"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "command_id",
+            "operation",
+            "identity",
+            "scope",
+            "claim",
+            "capabilities"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "method": {
+          "const": "turn/start"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "command_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "task_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "input": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "$ref": "events.v1.json#/$defs/slug"
+              }
+            },
+            "chosen_model": {
+              "$ref": "events.v1.json#/$defs/model"
+            },
+            "capabilities_sha256": {
+              "$ref": "events.v1.json#/$defs/sha256"
+            }
+          },
+          "required": [
+            "run_id",
+            "binding_generation",
+            "command_id",
+            "turn_id",
+            "task_id",
+            "input",
+            "chosen_model",
+            "capabilities_sha256"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "method": {
+          "const": "turn/steer"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "command_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "steer",
+                "pause",
+                "resume"
+              ]
+            },
+            "instruction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          },
+          "required": [
+            "run_id",
+            "binding_generation",
+            "command_id",
+            "action"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "action": {
+                "const": "steer"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "turn_id",
+              "instruction"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "instruction"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "method": {
+          "const": "turn/interrupt"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "command_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            }
+          },
+          "required": [
+            "run_id",
+            "binding_generation",
+            "command_id",
+            "turn_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "method": {
+                  "const": "thread/start"
+                },
+                "state": {
+                  "$ref": "#/$defs/integrated-state"
+                },
+                "receipt": {
+                  "$ref": "#/$defs/integrated-receipt"
+                },
+                "command_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "ack_seq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "capabilities": {
+                  "$ref": "events.v1.json#/$defs/capability-result"
+                }
+              },
+              "required": [
+                "method",
+                "state",
+                "command_id",
+                "ack_seq",
+                "capabilities"
+              ],
+              "additionalProperties": false,
+              "if": {
+                "properties": {
+                  "state": {
+                    "properties": {
+                      "phase": {
+                        "const": "terminal"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "receipt"
+                ]
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "capabilities": {
+                        "properties": {
+                          "status": {
+                            "const": "parked"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "state": {
+                        "properties": {
+                          "phase": {
+                            "enum": [
+                              "held",
+                              "sealing",
+                              "terminal"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "turn/start",
+                    "turn/interrupt"
+                  ]
+                },
+                "run_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "turn_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "disposition": {
+                  "const": "accepted"
+                },
+                "command_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "ack_seq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "method",
+                "run_id",
+                "turn_id",
+                "disposition",
+                "command_id",
+                "ack_seq"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "method": {
+                  "const": "turn/steer"
+                },
+                "run_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "steer",
+                    "pause",
+                    "resume"
+                  ]
+                },
+                "disposition": {
+                  "const": "accepted"
+                },
+                "command_id": {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                "ack_seq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "method",
+                "run_id",
+                "action",
+                "disposition",
+                "command_id",
+                "ack_seq"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "events.v1.json#/$defs/id"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32700
+                },
+                "message": {
+                  "const": "Parse error"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32600
+                },
+                "message": {
+                  "const": "Invalid Request"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32601
+                },
+                "message": {
+                  "const": "Method not found"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32602
+                },
+                "message": {
+                  "const": "Invalid params"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32603
+                },
+                "message": {
+                  "const": "Internal error"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "const": -32010
+                },
+                "message": {
+                  "const": "NUVO refusal"
+                },
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "authority_missing",
+                        "scope_mismatch",
+                        "stale_binding",
+                        "binding_paused",
+                        "work_held",
+                        "not_eligible",
+                        "already_claimed",
+                        "cortex_unavailable",
+                        "cortex_contract_missing",
+                        "return_unconfirmed",
+                        "effect_uncertain",
+                        "missing_profile",
+                        "missing_provider",
+                        "missing_tool",
+                        "path_out_of_scope",
+                        "path_escape",
+                        "credential_path",
+                        "guard_denied",
+                        "skill_invalid_slug",
+                        "skill_pin_missing",
+                        "skill_pin_mismatch",
+                        "skill_path_denied",
+                        "skill_load_failed",
+                        "provider_auth",
+                        "provider_rate_limited",
+                        "provider_unavailable",
+                        "provider_protocol",
+                        "interrupted",
+                        "invalid_input",
+                        "internal_error",
+                        "capability_mismatch",
+                        "capability_missing",
+                        "command_conflict",
+                        "input_unavailable"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "admission",
+                        "eligibility",
+                        "claim",
+                        "turn",
+                        "tool",
+                        "skill",
+                        "provider",
+                        "return",
+                        "recovery"
+                      ]
+                    },
+                    "tool": {
+                      "$ref": "events.v1.json#/$defs/tool"
+                    },
+                    "turn_id": {
+                      "$ref": "events.v1.json#/$defs/id"
+                    },
+                    "effect_id": {
+                      "$ref": "events.v1.json#/$defs/id"
+                    },
+                    "command_id": {
+                      "$ref": "events.v1.json#/$defs/id"
+                    },
+                    "ack_seq": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "stage"
+                  ],
+                  "additionalProperties": false,
+                  "dependentRequired": {
+                    "command_id": [
+                      "ack_seq"
+                    ],
+                    "ack_seq": [
+                      "command_id"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "data"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "turn/started"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "run_id",
+            "turn_id",
+            "binding_generation",
+            "seq"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "item/started"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "item_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "model_call",
+                "file_tool"
+              ]
+            },
+            "tool": {
+              "$ref": "events.v1.json#/$defs/tool"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "interrupted",
+                "refused",
+                "uncertain"
+              ]
+            },
+            "refusal": {
+              "$ref": "events.v1.json#/$defs/refusal"
+            }
+          },
+          "required": [
+            "run_id",
+            "turn_id",
+            "binding_generation",
+            "seq",
+            "item_id",
+            "kind"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "file_tool"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "tool"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "tool"
+                  ]
+                }
+              }
+            },
+            {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "outcome"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "refusal"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "item/completed"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "item_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "model_call",
+                "file_tool"
+              ]
+            },
+            "tool": {
+              "$ref": "events.v1.json#/$defs/tool"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "interrupted",
+                "refused",
+                "uncertain"
+              ]
+            },
+            "refusal": {
+              "$ref": "events.v1.json#/$defs/refusal"
+            }
+          },
+          "required": [
+            "run_id",
+            "turn_id",
+            "binding_generation",
+            "seq",
+            "item_id",
+            "kind",
+            "outcome"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "file_tool"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "tool"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "tool"
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "refused"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "refusal"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "turn/completed"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "turn_id": {
+              "$ref": "events.v1.json#/$defs/id"
+            },
+            "binding_generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "interrupted",
+                "refused"
+              ]
+            },
+            "state": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/integrated-state"
+                },
+                {
+                  "properties": {
+                    "phase": {
+                      "const": "terminal"
+                    }
+                  }
+                }
+              ]
+            },
+            "receipt": {
+              "$ref": "#/$defs/integrated-receipt"
+            }
+          },
+          "required": [
+            "run_id",
+            "turn_id",
+            "binding_generation",
+            "seq",
+            "outcome"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "receipt": [
+              "state"
+            ],
+            "state": [
+              "receipt"
+            ]
+          }
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "integrated-identity": {
+      "allOf": [
+        {
+          "$ref": "events.v1.json#/$defs/identity"
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "kos-integrated"
+            }
+          }
+        }
+      ]
+    },
+    "integrated-state": {
+      "allOf": [
+        {
+          "$ref": "run-state.v1.json"
+        },
+        {
+          "properties": {
+            "identity": {
+              "properties": {
+                "mode": {
+                  "const": "kos-integrated"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "integrated-receipt": {
+      "allOf": [
+        {
+          "$ref": "receipt.v1.json"
+        },
+        {
+          "properties": {
+            "identity": {
+              "properties": {
+                "mode": {
+                  "const": "kos-integrated"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# Copyright 2026 Kaidera AI
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "nuvo-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nuvo"
+path = "src/main.rs"

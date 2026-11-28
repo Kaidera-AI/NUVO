@@ -1,0 +1,6 @@
+# Copyright 2026 Kaidera AI
+# SPDX-License-Identifier: Apache-2.0
+
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

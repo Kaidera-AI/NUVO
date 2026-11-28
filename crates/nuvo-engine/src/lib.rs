@@ -1,0 +1,17 @@
+// Copyright 2026 Kaidera AI
+// SPDX-License-Identifier: Apache-2.0
+
+//! Turn execution port.
+
+pub trait TurnEngine {
+    type Input;
+    type Output;
+    type Error;
+
+    fn run_turn(
+        &mut self,
+        run_id: &str,
+        turn_id: &str,
+        input: Self::Input,
+    ) -> Result<Self::Output, Self::Error>;
+}

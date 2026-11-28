@@ -1,0 +1,408 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kaidera.invalid/nuvo/v1/receipt.v1.json",
+  "title": "NUVO v1 sealed run receipt",
+  "description": "Filtered immutable projection of the committed journal through run_terminal, before receipt_sealed and any return it authorizes.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "identity": {
+      "$ref": "events.v1.json#/$defs/identity"
+    },
+    "through_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "failed",
+        "interrupted",
+        "refused"
+      ]
+    },
+    "profile_sha256": {
+      "$ref": "events.v1.json#/$defs/sha256"
+    },
+    "started_at": {
+      "$ref": "events.v1.json#/$defs/timestamp"
+    },
+    "settled_at": {
+      "$ref": "events.v1.json#/$defs/timestamp"
+    },
+    "elapsed_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "model_calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "turn_id": {
+            "$ref": "events.v1.json#/$defs/id"
+          },
+          "model_call_id": {
+            "$ref": "events.v1.json#/$defs/id"
+          },
+          "chosen_model": {
+            "$ref": "events.v1.json#/$defs/model"
+          },
+          "served_model": {
+            "$ref": "events.v1.json#/$defs/model"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "usage": {
+            "$ref": "events.v1.json#/$defs/usage"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "turn_id",
+          "model_call_id",
+          "chosen_model",
+          "outcome",
+          "elapsed_ms"
+        ],
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "outcome": {
+              "const": "completed"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "served_model",
+            "usage"
+          ]
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "known_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "known_output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "calls_without_usage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "known_input_tokens",
+        "known_output_tokens",
+        "calls_without_usage"
+      ],
+      "additionalProperties": false
+    },
+    "files_written": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "effect_id": {
+            "$ref": "events.v1.json#/$defs/id"
+          },
+          "path": {
+            "$ref": "events.v1.json#/$defs/path"
+          },
+          "before_sha256": {
+            "anyOf": [
+              {
+                "$ref": "events.v1.json#/$defs/sha256"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after_sha256": {
+            "$ref": "events.v1.json#/$defs/sha256"
+          },
+          "confirmed_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "effect_id",
+          "path",
+          "before_sha256",
+          "after_sha256",
+          "confirmed_seq"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "input_hashes": {
+      "type": "array",
+      "items": {
+        "$ref": "events.v1.json#/$defs/input-fact"
+      }
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "refusal": {
+            "$ref": "events.v1.json#/$defs/refusal"
+          }
+        },
+        "required": [
+          "seq",
+          "refusal"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "timestamp": {
+            "$ref": "events.v1.json#/$defs/timestamp"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "claimed",
+              "turn_started",
+              "model_settled",
+              "tool_result",
+              "effect_confirmed",
+              "returned",
+              "reviewed"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "timestamp",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "skills_loaded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "$ref": "events.v1.json#/$defs/id"
+          },
+          "slug": {
+            "$ref": "events.v1.json#/$defs/slug"
+          },
+          "sha256": {
+            "$ref": "events.v1.json#/$defs/sha256"
+          },
+          "loaded_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "dropped_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "task_id",
+          "slug",
+          "sha256",
+          "loaded_seq",
+          "dropped_seq"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "identity",
+    "through_seq",
+    "outcome",
+    "started_at",
+    "settled_at",
+    "elapsed_ms",
+    "model_calls",
+    "tokens",
+    "files_written",
+    "input_hashes",
+    "refusals",
+    "observations",
+    "skills_loaded"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "kos-integrated",
+                  "direct-cortex"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "standalone"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observations": {
+            "items": {
+              "properties": {
+                "kind": {
+                  "not": {
+                    "enum": [
+                      "claimed",
+                      "returned",
+                      "reviewed"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "model_calls": {
+            "contains": {
+              "properties": {
+                "outcome": {
+                  "const": "completed"
+                }
+              },
+              "required": [
+                "outcome"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "refused"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "refusals": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "input_hashes": {
+            "contains": {
+              "properties": {
+                "kind": {
+                  "const": "task"
+                }
+              }
+            }
+          },
+          "observations": {
+            "contains": {
+              "properties": {
+                "kind": {
+                  "const": "accepted"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

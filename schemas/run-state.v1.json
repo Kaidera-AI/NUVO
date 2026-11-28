@@ -1,0 +1,845 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kaidera.invalid/nuvo/v1/run-state.v1.json",
+  "title": "NUVO v1 run state",
+  "description": "Redacted state projected from the committed journal. Recovery uses the owners, generation and write-ahead intents represented here.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "identity": {
+      "$ref": "events.v1.json#/$defs/identity"
+    },
+    "lease_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "last_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "held",
+        "running",
+        "paused",
+        "reconciling",
+        "terminal",
+        "sealing"
+      ]
+    },
+    "profile_sha256": {
+      "$ref": "events.v1.json#/$defs/sha256"
+    },
+    "claim_state": {
+      "type": "string",
+      "enum": [
+        "unclaimed",
+        "claimed"
+      ]
+    },
+    "claim": {
+      "$ref": "events.v1.json#/$defs/claim-proof"
+    },
+    "next_turn_index": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "active_turn_id": {
+      "$ref": "events.v1.json#/$defs/id"
+    },
+    "pending_effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "effect_id": {
+            "$ref": "events.v1.json#/$defs/id"
+          },
+          "idempotency_key": {
+            "$ref": "events.v1.json#/$defs/uuidv7"
+          },
+          "intent_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "uncertain",
+              "reconciled_not_applied"
+            ]
+          }
+        },
+        "required": [
+          "effect_id",
+          "idempotency_key",
+          "intent_seq",
+          "state"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "active_skills": {
+      "type": "array",
+      "items": {
+        "$ref": "events.v1.json#/$defs/skill"
+      }
+    },
+    "held_reason": {
+      "$ref": "events.v1.json#/$defs/refusal"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "failed",
+        "interrupted",
+        "refused"
+      ]
+    },
+    "receipt": {
+      "$ref": "events.v1.json#/$defs/receipt-ref"
+    },
+    "return": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "enum": [
+            "kos",
+            "nuvo",
+            "none"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "not_applicable",
+            "not_ready",
+            "receipt_ready",
+            "reconciling",
+            "confirmed"
+          ]
+        },
+        "proof": {
+          "$ref": "events.v1.json#/$defs/return-proof"
+        }
+      },
+      "required": [
+        "owner",
+        "state"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "owner": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "not_applicable"
+              }
+            },
+            "not": {
+              "required": [
+                "proof"
+              ]
+            }
+          },
+          "else": {
+            "properties": {
+              "state": {
+                "not": {
+                  "const": "not_applicable"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "confirmed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "proof"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "proof"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "terminal_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "rpc_commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "$ref": "events.v1.json#/$defs/rpc-command"
+          },
+          "recorded_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "acknowledgement": {
+            "type": "string",
+            "enum": [
+              "recorded",
+              "accepted",
+              "refused"
+            ]
+          },
+          "ack_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "applied",
+              "refused"
+            ]
+          },
+          "disposition_seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "pending_input": {
+            "$ref": "events.v1.json#/$defs/pending-input"
+          },
+          "refusal": {
+            "$ref": "events.v1.json#/$defs/refusal"
+          }
+        },
+        "required": [
+          "command",
+          "recorded_seq",
+          "acknowledgement",
+          "disposition"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "acknowledgement": {
+                  "const": "recorded"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "ack_seq"
+                ]
+              },
+              "properties": {
+                "disposition": {
+                  "const": "pending"
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "ack_seq"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "acknowledgement": {
+                  "const": "refused"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "disposition": {
+                  "const": "refused"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "disposition": {
+                  "const": "pending"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "disposition_seq"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "refusal"
+                    ]
+                  }
+                ]
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "properties": {
+                          "method": {
+                            "const": "thread/start"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "pending_input"
+                    ],
+                    "properties": {
+                      "pending_input": {
+                        "properties": {
+                          "kind": {
+                            "const": "bootstrap"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "properties": {
+                          "method": {
+                            "const": "turn/start"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "pending_input"
+                    ],
+                    "properties": {
+                      "pending_input": {
+                        "properties": {
+                          "kind": {
+                            "const": "task"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "properties": {
+                          "method": {
+                            "const": "turn/steer"
+                          },
+                          "action": {
+                            "const": "steer"
+                          }
+                        },
+                        "required": [
+                          "action"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "pending_input"
+                    ],
+                    "properties": {
+                      "pending_input": {
+                        "properties": {
+                          "kind": {
+                            "const": "steer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "not": {
+                      "properties": {
+                        "command": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "method": {
+                                  "const": "thread/start"
+                                }
+                              }
+                            },
+                            {
+                              "properties": {
+                                "method": {
+                                  "const": "turn/start"
+                                }
+                              }
+                            },
+                            {
+                              "properties": {
+                                "method": {
+                                  "const": "turn/steer"
+                                },
+                                "action": {
+                                  "const": "steer"
+                                }
+                              },
+                              "required": [
+                                "action"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "not": {
+                      "required": [
+                        "pending_input"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "else": {
+              "required": [
+                "disposition_seq"
+              ],
+              "not": {
+                "required": [
+                  "pending_input"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "disposition": {
+                  "const": "refused"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "refusal"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "refusal"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "capabilities": {
+      "$ref": "events.v1.json#/$defs/capability-result"
+    }
+  },
+  "required": [
+    "schema_version",
+    "identity",
+    "lease_generation",
+    "last_seq",
+    "phase",
+    "claim_state",
+    "next_turn_index",
+    "pending_effects",
+    "active_skills",
+    "return"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "claim_state": {
+          "const": "unclaimed"
+        }
+      },
+      "not": {
+        "required": [
+          "claim"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "claim_state": {
+          "const": "claimed"
+        }
+      },
+      "required": [
+        "claim"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "standalone"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_state": {
+            "const": "unclaimed"
+          },
+          "return": {
+            "properties": {
+              "owner": {
+                "const": "none"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "direct-cortex"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile_sha256"
+        ],
+        "properties": {
+          "return": {
+            "properties": {
+              "owner": {
+                "const": "nuvo"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile_sha256"
+        ],
+        "properties": {
+          "return": {
+            "properties": {
+              "owner": {
+                "const": "kos"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "const": "terminal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "outcome",
+          "receipt",
+          "terminal_seq"
+        ],
+        "properties": {
+          "pending_effects": {
+            "maxItems": 0
+          },
+          "active_skills": {
+            "maxItems": 0
+          }
+        },
+        "not": {
+          "required": [
+            "active_turn_id"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "const": "held"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "held_reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "return": {
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "receipt_ready",
+                  "reconciling",
+                  "confirmed"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "receipt"
+        ],
+        "properties": {
+          "claim_state": {
+            "const": "claimed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "return": {
+            "properties": {
+              "owner": {
+                "const": "nuvo"
+              },
+              "state": {
+                "const": "confirmed"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "phase": {
+            "const": "terminal"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "const": "sealing"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "outcome",
+          "terminal_seq"
+        ],
+        "properties": {
+          "pending_effects": {
+            "maxItems": 0
+          },
+          "active_skills": {
+            "maxItems": 0
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "receipt"
+              ]
+            },
+            {
+              "required": [
+                "active_turn_id"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "not": {
+              "type": "string",
+              "enum": [
+                "terminal",
+                "sealing"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "outcome"
+              ]
+            },
+            {
+              "required": [
+                "terminal_seq"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rpc_commands"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "rpc_commands"
+              ]
+            },
+            {
+              "required": [
+                "capabilities"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "running",
+              "paused"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "status": {
+                "const": "ready"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,2320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kaidera.invalid/nuvo/v1/events.v1.json",
+  "title": "NUVO v1 journal event",
+  "description": "One filtered JSONL event. Sequence, fencing and committed evidence are verified across records by the writer and replay validator.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "timestamp": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "lease_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "identity": {
+      "$ref": "#/$defs/identity"
+    },
+    "actor": {
+      "type": "string",
+      "enum": [
+        "nuvo",
+        "kos",
+        "cortex"
+      ]
+    },
+    "event": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "claimed",
+        "turn_started",
+        "model_settled",
+        "tool_result",
+        "effect_intent",
+        "effect_confirmed",
+        "effect_reconciled",
+        "returned",
+        "reviewed",
+        "refused",
+        "skill_loaded",
+        "skill_dropped",
+        "lease_acquired",
+        "run_status_changed",
+        "receipt_sealed",
+        "return_intent",
+        "claim_intent",
+        "rpc_command_recorded",
+        "rpc_command_acknowledged",
+        "rpc_command_disposition",
+        "rpc_command_replay_checked",
+        "capabilities_negotiated",
+        "input_recorded",
+        "run_terminal",
+        "file_input_admitted"
+      ]
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "seq",
+    "timestamp",
+    "lease_generation",
+    "identity",
+    "actor",
+    "event",
+    "data"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "event": {
+          "const": "accepted"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": [
+                "kos",
+                "operator"
+              ]
+            },
+            "profile_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "claimed"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "kos",
+            "nuvo"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/claim-proof"
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "turn_started"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "turn_index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "chosen_model": {
+              "$ref": "#/$defs/model"
+            }
+          },
+          "required": [
+            "turn_id",
+            "turn_index",
+            "chosen_model"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "model_settled"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "model_call_id": {
+              "$ref": "#/$defs/id"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "interrupted"
+              ]
+            },
+            "served_model": {
+              "$ref": "#/$defs/model"
+            },
+            "usage": {
+              "$ref": "#/$defs/usage"
+            },
+            "elapsed_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "refusal": {
+              "$ref": "#/$defs/refusal"
+            }
+          },
+          "required": [
+            "turn_id",
+            "model_call_id",
+            "outcome",
+            "elapsed_ms"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "served_model",
+              "usage"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "tool_result"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "call_id": {
+              "$ref": "#/$defs/id"
+            },
+            "tool": {
+              "$ref": "#/$defs/tool"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "succeeded",
+                "failed",
+                "refused",
+                "uncertain"
+              ]
+            },
+            "effect_id": {
+              "$ref": "#/$defs/id"
+            },
+            "refusal": {
+              "$ref": "#/$defs/refusal"
+            },
+            "file_inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/file-use-ref"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "turn_id",
+            "call_id",
+            "tool",
+            "outcome",
+            "file_inputs"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "refusal"
+            ]
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "tool": {
+                    "enum": [
+                      "read",
+                      "edit"
+                    ]
+                  },
+                  "outcome": {
+                    "const": "succeeded"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "file_inputs": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "effect_intent"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "effect_id": {
+              "$ref": "#/$defs/id"
+            },
+            "idempotency_key": {
+              "$ref": "#/$defs/uuidv7"
+            },
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "call_id": {
+              "$ref": "#/$defs/id"
+            },
+            "tool": {
+              "type": "string",
+              "enum": [
+                "write",
+                "edit"
+              ]
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            },
+            "before_sha256": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "intended_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "effect_id",
+            "idempotency_key",
+            "turn_id",
+            "call_id",
+            "tool",
+            "path",
+            "before_sha256",
+            "intended_sha256"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "effect_confirmed"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "effect_id": {
+              "$ref": "#/$defs/id"
+            },
+            "idempotency_key": {
+              "$ref": "#/$defs/uuidv7"
+            },
+            "observed_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "operation",
+                "reconciled"
+              ]
+            }
+          },
+          "required": [
+            "effect_id",
+            "idempotency_key",
+            "observed_sha256",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "effect_reconciled"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "effect_id": {
+              "$ref": "#/$defs/id"
+            },
+            "idempotency_key": {
+              "$ref": "#/$defs/uuidv7"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "not_applied",
+                "uncertain"
+              ]
+            }
+          },
+          "required": [
+            "effect_id",
+            "idempotency_key",
+            "outcome"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "returned"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "kos",
+            "nuvo"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/return-proof"
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "reviewed"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "cortex"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "cortex_round": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "rework"
+              ]
+            },
+            "receipt_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "cortex_round",
+            "verdict",
+            "receipt_sha256"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "refused"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/refusal"
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "skill_loaded"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/skill"
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "skill_dropped"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "$ref": "#/$defs/id"
+            },
+            "slug": {
+              "$ref": "#/$defs/slug"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "task_completed",
+                "task_failed",
+                "interrupted",
+                "reconciled_on_restart"
+              ]
+            }
+          },
+          "required": [
+            "task_id",
+            "slug",
+            "sha256",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "lease_acquired"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "previous_generation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "run_status_changed"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "held",
+                "running",
+                "paused",
+                "reconciling"
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/refusal"
+            }
+          },
+          "required": [
+            "phase"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "receipt_sealed"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/receipt-ref"
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "return_intent"
+        },
+        "actor": {
+          "type": "string",
+          "enum": [
+            "nuvo"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "$ref": "#/$defs/receipt-ref"
+            },
+            "idempotency_key": {
+              "$ref": "#/$defs/uuidv7"
+            },
+            "claim": {
+              "$ref": "#/$defs/claim-proof"
+            }
+          },
+          "required": [
+            "receipt",
+            "idempotency_key",
+            "claim"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "claim_intent"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "idempotency_key": {
+              "$ref": "#/$defs/uuidv7"
+            }
+          },
+          "required": [
+            "idempotency_key"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "rpc_command_recorded"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/rpc-command"
+            },
+            "pending_input": {
+              "$ref": "#/$defs/pending-input"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "command": {
+                    "properties": {
+                      "method": {
+                        "const": "thread/start"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "pending_input"
+                ],
+                "properties": {
+                  "pending_input": {
+                    "properties": {
+                      "kind": {
+                        "const": "bootstrap"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "command": {
+                    "properties": {
+                      "method": {
+                        "const": "turn/start"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "pending_input"
+                ],
+                "properties": {
+                  "pending_input": {
+                    "properties": {
+                      "kind": {
+                        "const": "task"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "command": {
+                    "properties": {
+                      "method": {
+                        "const": "turn/steer"
+                      },
+                      "action": {
+                        "const": "steer"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "pending_input"
+                ],
+                "properties": {
+                  "pending_input": {
+                    "properties": {
+                      "kind": {
+                        "const": "steer"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "not": {
+                  "properties": {
+                    "command": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "method": {
+                              "const": "thread/start"
+                            }
+                          }
+                        },
+                        {
+                          "properties": {
+                            "method": {
+                              "const": "turn/start"
+                            }
+                          }
+                        },
+                        {
+                          "properties": {
+                            "method": {
+                              "const": "turn/steer"
+                            },
+                            "action": {
+                              "const": "steer"
+                            }
+                          },
+                          "required": [
+                            "action"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "required": [
+                    "pending_input"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "rpc_command_acknowledged"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/rpc-command"
+            },
+            "disposition": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "refused"
+              ]
+            },
+            "refusal": {
+              "$ref": "#/$defs/refusal"
+            }
+          },
+          "required": [
+            "command",
+            "disposition"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "refusal"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "refusal"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "rpc_command_disposition"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/rpc-command"
+            },
+            "disposition": {
+              "type": "string",
+              "enum": [
+                "applied",
+                "refused"
+              ]
+            },
+            "applied_turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "refusal": {
+              "$ref": "#/$defs/refusal"
+            }
+          },
+          "required": [
+            "command",
+            "disposition"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "refusal"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "refusal"
+              ]
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "disposition": {
+                    "const": "refused"
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "required": [
+                    "applied_turn_id"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "rpc_command_replay_checked"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/rpc-command"
+            },
+            "replay_attempt_id": {
+              "$ref": "#/$defs/uuidv7"
+            },
+            "received_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "match": {
+              "type": "string",
+              "enum": [
+                "identical",
+                "conflict"
+              ]
+            },
+            "reply": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "refused"
+              ]
+            },
+            "observed_disposition": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "applied",
+                "refused"
+              ]
+            },
+            "refusal": {
+              "$ref": "#/$defs/refusal"
+            }
+          },
+          "required": [
+            "command",
+            "replay_attempt_id",
+            "received_sha256",
+            "match",
+            "reply",
+            "observed_disposition"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "match": {
+                    "const": "conflict"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "reply": {
+                    "const": "refused"
+                  },
+                  "refusal": {
+                    "properties": {
+                      "code": {
+                        "const": "command_conflict"
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "refusal"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "reply": {
+                    "const": "refused"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "refusal"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "refusal"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "capabilities_negotiated"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/rpc-command"
+                },
+                {
+                  "properties": {
+                    "method": {
+                      "const": "thread/start"
+                    }
+                  }
+                }
+              ]
+            },
+            "required": {
+              "$ref": "#/$defs/capability-set"
+            },
+            "result": {
+              "$ref": "#/$defs/capability-result"
+            },
+            "expected_build": {
+              "$ref": "#/$defs/build-identity"
+            }
+          },
+          "required": [
+            "command",
+            "required",
+            "result",
+            "expected_build"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "input_recorded"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/input-fact"
+                },
+                {
+                  "not": {
+                    "properties": {
+                      "kind": {
+                        "const": "file"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "file"
+                },
+                "input_id": {
+                  "$ref": "#/$defs/id"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "turn_id": {
+                  "$ref": "#/$defs/id"
+                },
+                "call_id": {
+                  "$ref": "#/$defs/id"
+                }
+              },
+              "required": [
+                "kind",
+                "input_id",
+                "sha256",
+                "turn_id",
+                "call_id"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "run_terminal"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "failed",
+                "interrupted",
+                "refused"
+              ]
+            },
+            "elapsed_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "outcome",
+            "elapsed_ms"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "file_input_admitted"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "call_id": {
+              "$ref": "#/$defs/id"
+            },
+            "input_id": {
+              "$ref": "#/$defs/id"
+            },
+            "recorded_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "turn_id",
+            "call_id",
+            "input_id",
+            "recorded_seq"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "standalone"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "properties": {
+            "event": {
+              "type": "string",
+              "enum": [
+                "claimed",
+                "return_intent",
+                "returned",
+                "reviewed",
+                "claim_intent"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "claimed",
+              "returned"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "const": "kos"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "direct-cortex"
+              }
+            }
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "claimed",
+              "returned"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "actor": {
+            "const": "nuvo"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "return_intent",
+              "claim_intent"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "direct-cortex"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          },
+          "event": {
+            "const": "accepted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "properties": {
+              "source": {
+                "const": "kos"
+              }
+            },
+            "required": [
+              "profile_sha256"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "direct-cortex"
+              }
+            }
+          },
+          "event": {
+            "const": "accepted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "properties": {
+              "source": {
+                "const": "operator"
+              }
+            },
+            "required": [
+              "profile_sha256"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "standalone"
+              }
+            }
+          },
+          "event": {
+            "const": "accepted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "properties": {
+              "source": {
+                "const": "operator"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "rpc_command_recorded",
+              "rpc_command_acknowledged",
+              "rpc_command_disposition",
+              "rpc_command_replay_checked",
+              "capabilities_negotiated"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "identity": {
+            "properties": {
+              "mode": {
+                "const": "kos-integrated"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "worker": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+      "minLength": 36,
+      "maxLength": 36
+    },
+    "uuidv7": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+      "minLength": 36,
+      "maxLength": 36
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[^/\\\\\\x00-\\x1f\\x7f]+(?:/[^/\\\\\\x00-\\x1f\\x7f]+)*$",
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "(^|/)\\.{1,2}(/|$)"
+          },
+          {
+            "pattern": "^[A-Za-z]:"
+          }
+        ]
+      }
+    },
+    "tool": {
+      "type": "string",
+      "enum": [
+        "read",
+        "list",
+        "grep",
+        "write",
+        "edit"
+      ]
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "wire": {
+          "type": "string",
+          "enum": [
+            "openai-responses",
+            "openai-chat-completions",
+            "anthropic-messages"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/id"
+        },
+        "model": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "wire",
+        "provider",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "additionalProperties": false
+    },
+    "receipt-ref": {
+      "type": "object",
+      "properties": {
+        "receipt_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "through_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "receipt_sha256",
+        "through_seq"
+      ],
+      "additionalProperties": false
+    },
+    "claim-proof": {
+      "type": "object",
+      "properties": {
+        "cortex_round": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "claim_incarnation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "claimant": {
+          "$ref": "#/$defs/worker"
+        }
+      },
+      "required": [
+        "cortex_round",
+        "claim_incarnation",
+        "claimant"
+      ],
+      "additionalProperties": false
+    },
+    "return-proof": {
+      "type": "object",
+      "properties": {
+        "cortex_round": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "claim_incarnation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "committed_return_id": {
+          "$ref": "#/$defs/id"
+        },
+        "receipt_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "cortex_round",
+        "claim_incarnation",
+        "receipt_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "skill": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "slug": {
+          "$ref": "#/$defs/slug"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "task_id",
+        "slug",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "authority_missing",
+            "scope_mismatch",
+            "stale_binding",
+            "binding_paused",
+            "work_held",
+            "not_eligible",
+            "already_claimed",
+            "cortex_unavailable",
+            "cortex_contract_missing",
+            "return_unconfirmed",
+            "effect_uncertain",
+            "missing_profile",
+            "missing_provider",
+            "missing_tool",
+            "path_out_of_scope",
+            "path_escape",
+            "credential_path",
+            "guard_denied",
+            "skill_invalid_slug",
+            "skill_pin_missing",
+            "skill_pin_mismatch",
+            "skill_path_denied",
+            "skill_load_failed",
+            "provider_auth",
+            "provider_rate_limited",
+            "provider_unavailable",
+            "provider_protocol",
+            "interrupted",
+            "invalid_input",
+            "internal_error",
+            "capability_mismatch",
+            "capability_missing",
+            "command_conflict",
+            "input_unavailable"
+          ]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "admission",
+            "eligibility",
+            "claim",
+            "turn",
+            "tool",
+            "skill",
+            "provider",
+            "return",
+            "recovery"
+          ]
+        },
+        "tool": {
+          "$ref": "#/$defs/tool"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effect_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "code",
+        "stage"
+      ],
+      "additionalProperties": false
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "kos-integrated",
+            "direct-cortex",
+            "standalone"
+          ]
+        },
+        "run_id": {
+          "$ref": "#/$defs/id"
+        },
+        "project_id": {
+          "$ref": "#/$defs/project"
+        },
+        "worker": {
+          "$ref": "#/$defs/worker"
+        },
+        "row_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "admission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "mode",
+        "run_id"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "kos-integrated"
+            }
+          },
+          "required": [
+            "project_id",
+            "worker",
+            "row_id",
+            "admission_id",
+            "binding_generation"
+          ]
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "direct-cortex"
+            },
+            "run_id": {
+              "$ref": "#/$defs/uuidv7"
+            }
+          },
+          "required": [
+            "project_id",
+            "worker",
+            "row_id",
+            "admission_id",
+            "binding_generation"
+          ]
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "standalone"
+            },
+            "run_id": {
+              "$ref": "#/$defs/uuidv7"
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "row_id"
+                ]
+              },
+              {
+                "required": [
+                  "admission_id"
+                ]
+              },
+              {
+                "required": [
+                  "binding_generation"
+                ]
+              }
+            ]
+          },
+          "dependentRequired": {
+            "project_id": [
+              "worker"
+            ],
+            "worker": [
+              "project_id"
+            ]
+          }
+        }
+      ]
+    },
+    "rpc-command": {
+      "type": "object",
+      "properties": {
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "thread/start",
+            "turn/start",
+            "turn/steer",
+            "turn/interrupt"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "pause",
+            "resume"
+          ]
+        },
+        "command_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "thread_operation": {
+          "enum": [
+            "start",
+            "resume"
+          ]
+        }
+      },
+      "required": [
+        "command_id",
+        "method",
+        "command_sha256"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "method": {
+            "const": "turn/steer"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "action"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "action"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "thread/start"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "thread_operation"
+            ],
+            "not": {
+              "required": [
+                "turn_id"
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "thread_operation"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "method": {
+                    "enum": [
+                      "turn/start",
+                      "turn/interrupt"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "method": {
+                    "const": "turn/steer"
+                  },
+                  "action": {
+                    "const": "steer"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "turn_id"
+            ]
+          }
+        }
+      ]
+    },
+    "pending-input": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "task",
+            "steer",
+            "bootstrap"
+          ]
+        },
+        "input_ref": {
+          "$ref": "#/$defs/id"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "kind",
+        "input_ref",
+        "input_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "input-fact": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "task",
+            "profile",
+            "file",
+            "skill"
+          ]
+        },
+        "input_id": {
+          "$ref": "#/$defs/id"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "kind",
+        "input_id",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "capability-set": {
+      "type": "object",
+      "properties": {
+        "protocol_range": {
+          "type": "object",
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "min",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_/-]*$"
+          },
+          "uniqueItems": true
+        },
+        "tool_schema_digests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tool": {
+                "$ref": "#/$defs/id"
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "tool",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        },
+        "skill_digests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "$ref": "#/$defs/slug"
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "slug",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        },
+        "profile_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "scope_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sandbox_profile": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "supports": {
+          "type": "object",
+          "properties": {
+            "resume_owned_journal": {
+              "type": "boolean"
+            },
+            "portable_import": {
+              "type": "boolean"
+            },
+            "effort_changes": {
+              "type": "boolean"
+            },
+            "provider_changes": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "resume_owned_journal",
+            "portable_import",
+            "effort_changes",
+            "provider_changes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol_range",
+        "signals",
+        "tool_schema_digests",
+        "skill_digests",
+        "profile_sha256",
+        "scope_sha256",
+        "sandbox_profile",
+        "supports"
+      ],
+      "additionalProperties": false
+    },
+    "build-identity": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+        }
+      },
+      "required": [
+        "version",
+        "commit"
+      ],
+      "additionalProperties": false
+    },
+    "capability-result": {
+      "type": "object",
+      "properties": {
+        "bootstrap_nonce": {
+          "$ref": "#/$defs/uuidv7"
+        },
+        "effective": {
+          "$ref": "#/$defs/capability-set"
+        },
+        "build": {
+          "$ref": "#/$defs/build-identity"
+        },
+        "capabilities_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "parked"
+          ]
+        },
+        "selected_protocol": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "refusal": {
+          "$ref": "#/$defs/refusal"
+        }
+      },
+      "required": [
+        "bootstrap_nonce",
+        "effective",
+        "build",
+        "capabilities_sha256",
+        "status"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ready"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "selected_protocol"
+        ],
+        "not": {
+          "required": [
+            "refusal"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "refusal"
+        ],
+        "not": {
+          "required": [
+            "selected_protocol"
+          ]
+        }
+      }
+    },
+    "file-use-ref": {
+      "type": "object",
+      "properties": {
+        "input_id": {
+          "$ref": "#/$defs/id"
+        },
+        "admitted_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "input_id",
+        "admitted_seq"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
