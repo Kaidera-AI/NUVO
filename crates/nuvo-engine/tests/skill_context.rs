@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     rc::Rc,
+    time::Duration,
 };
 
 use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
@@ -559,7 +560,9 @@ fn confirmed_claim_holds_when_the_window_closes_before_turn_start() {
     };
     let before_turn = Cell::new(true);
     let outcome = engine
-        .run_in_window(&mut writer, input, &|| before_turn.replace(false))
+        .run_in_window(&mut writer, input, &|| {
+            before_turn.replace(false).then_some(Duration::MAX)
+        })
         .unwrap();
     assert!(matches!(outcome, RunOutcome::Parked));
     assert_eq!(events(&writer, "claimed").len(), 1);
@@ -590,7 +593,9 @@ fn response_after_window_closes_cannot_start_a_tool_or_complete_the_run() {
     );
 
     let outcome = engine
-        .run_in_window(&mut writer, input(), &|| !expired.get())
+        .run_in_window(&mut writer, input(), &|| {
+            (!expired.get()).then_some(Duration::MAX)
+        })
         .unwrap();
     assert!(matches!(outcome, RunOutcome::Parked));
     assert_eq!(events(&writer, "turn_started").len(), 1);
@@ -602,5 +607,37 @@ fn response_after_window_closes_cannot_start_a_tool_or_complete_the_run() {
     assert_eq!(
         events(&writer, "run_status_changed")[0]["data"]["phase"],
         "held"
+    );
+}
+
+#[test]
+fn expiry_after_terminal_holds_without_appending_a_refusal() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.writer();
+    let journal = fixture
+        .journal
+        .path()
+        .join(format!("run-{IDENTITY}/journal.jsonl"));
+    let mut engine = fixture.engine(&[], &[], false);
+    let outcome = engine
+        .run_in_window(&mut writer, input(), &|| {
+            let records = fs::read_to_string(&journal).unwrap();
+            let terminal = records.lines().any(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["event"] == "run_terminal"
+            });
+            (!terminal).then_some(Duration::MAX)
+        })
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::Parked));
+    assert_eq!(events(&writer, "run_terminal").len(), 1);
+    assert!(events(&writer, "refused").is_empty());
+    assert!(events(&writer, "receipt_sealed").is_empty());
+    drop(writer);
+
+    let mut recovered = fixture.writer();
+    let receipt = nuvo_receipt::seal(&mut recovered, &utc_now().unwrap()).unwrap();
+    assert_eq!(
+        receipt.canonical_json,
+        recovered.read_receipt().unwrap().unwrap()
     );
 }

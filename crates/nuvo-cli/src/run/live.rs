@@ -267,7 +267,12 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> RunDriver for Drive
                     requested_model: self.selection.model,
                     profile_sha256: self.selection.profile,
                 },
-                &|| SystemTime::now() < deadline,
+                &|| {
+                    deadline
+                        .duration_since(SystemTime::now())
+                        .ok()
+                        .filter(|left| !left.is_zero())
+                },
             )
             .map_err(|_| RunError::Held)?;
         let RunOutcome::Completed(receipt) = result else {

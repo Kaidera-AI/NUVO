@@ -1,11 +1,11 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, io::ErrorKind, net::TcpListener, rc::Rc, time::Duration};
 
 use nuvo_provider::{
-    Catalogue, CredentialResolver, HttpRequest, HttpResponse, ModelRequest, ModelResponse,
-    Provider, ProviderClient, Refusal, Transport, WireFormat,
+    Catalogue, CredentialResolver, HttpRequest, HttpResponse, HttpTransport, ModelRequest,
+    ModelResponse, Provider, ProviderClient, Refusal, Transport, WireFormat,
 };
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -78,6 +78,7 @@ fn run_fixture(
             wire,
             model: MODEL,
             input,
+            remaining: &|| Some(Duration::MAX),
         })
         .unwrap();
     assert_eq!(response.wire, wire);
@@ -177,6 +178,7 @@ fn missing_slot_or_wrong_authority_refuses_before_dispatch() {
             wire: WireFormat::AnthropicMessages,
             model: MODEL,
             input: MESSAGES_INPUT,
+            remaining: &|| Some(Duration::MAX),
         }),
         Err(Refusal::AuthorityMismatch)
     ));
@@ -185,6 +187,7 @@ fn missing_slot_or_wrong_authority_refuses_before_dispatch() {
             wire: WireFormat::OpenAiResponses,
             model: MODEL,
             input: br#"{"input":"synthetic","store":true}"#,
+            remaining: &|| Some(Duration::MAX),
         }),
         Err(Refusal::InvalidInput)
     ));
@@ -193,6 +196,7 @@ fn missing_slot_or_wrong_authority_refuses_before_dispatch() {
             wire: WireFormat::OpenAiResponses,
             model: MODEL,
             input: br#"{"input":"synthetic","tools":[{"type":"web_search"}]}"#,
+            remaining: &|| Some(Duration::MAX),
         }),
         Err(Refusal::InvalidInput)
     ));
@@ -229,6 +233,7 @@ fn unresolved_credential_checks_the_exact_destination_and_dispatches_nothing() {
             wire: WireFormat::OpenAiResponses,
             model: MODEL,
             input: RESPONSES_INPUT,
+            remaining: &|| Some(Duration::MAX),
         }),
         Err(Refusal::CredentialUnavailable)
     ));
@@ -271,7 +276,12 @@ fn provider_errors_and_nonterminal_responses_never_supply_success_metadata() {
         let mut client = ProviderClient::bind(
             &catalogue, "responses-fixture", MODEL, None, transport, NoCredentials,
         ).unwrap();
-        let result = client.respond(ModelRequest { wire, model: MODEL, input: RESPONSES_INPUT });
+        let result = client.respond(ModelRequest {
+            wire,
+            model: MODEL,
+            input: RESPONSES_INPUT,
+            remaining: &|| Some(Duration::MAX),
+        });
         assert!(matches!(result, Err(refusal) if refusal == expected));
         assert!(!expected.to_string().contains("private diagnostic"));
     }
@@ -312,6 +322,7 @@ fn chat_with_served_model(model: Option<Value>) -> Result<ModelResponse, Refusal
         wire,
         model: MODEL,
         input: CHAT_INPUT,
+        remaining: &|| Some(Duration::MAX),
     });
     assert_eq!(calls.get(), 1);
     outcome
@@ -389,6 +400,7 @@ fn ambiguous_provider_response_is_refused_before_model_is_selected() {
                 wire: WireFormat::OpenAiResponses,
                 model: MODEL,
                 input: RESPONSES_INPUT,
+                remaining: &|| Some(Duration::MAX),
             }),
             Err(Refusal::Protocol)
         ));
@@ -406,4 +418,37 @@ fn provider_response_preserves_unambiguous_decimal_output() {
         br#"{"model":"served-fixture","status":"completed","output":[{"type":"message","role":"assistant","score":0.5,"content":[{"type":"output_text","text":"Fixture"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"#,
         "served-fixture",
     );
+}
+
+#[test]
+fn closed_window_refuses_at_http_dispatch_without_opening_a_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = json!({"slots":[{"id":"window-fixture","provider":"synthetic",
+        "wire":"openai-responses","base_url":format!("http://{addr}/v1"),
+        "models":[MODEL],"auth":"loopback-without-key"}]});
+    let catalogue = Catalogue::from_json(config.to_string().as_bytes()).unwrap();
+    let mut client = ProviderClient::bind(
+        &catalogue,
+        "window-fixture",
+        MODEL,
+        None,
+        HttpTransport::new().unwrap(),
+        NoCredentials,
+    )
+    .unwrap();
+    let reads = Cell::new(0);
+    let attempt = client.respond(ModelRequest {
+        wire: WireFormat::OpenAiResponses,
+        model: MODEL,
+        input: RESPONSES_INPUT,
+        remaining: &|| {
+            reads.set(reads.get() + 1);
+            None
+        },
+    });
+    assert!(matches!(attempt, Err(Refusal::WindowExpired)));
+    assert_eq!(reads.get(), 1);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }

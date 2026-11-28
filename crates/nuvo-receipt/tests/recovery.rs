@@ -1,12 +1,12 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 use nuvo_journal::Writer;
 use nuvo_receipt::{
-    CommittedEvidence, EvidenceReader, RecoveryError, finish, recover_direct, recover_integrated,
-    seal,
+    CommittedEvidence, EvidenceReader, FinishOutcome, RecoveryError, finish, finish_in_window,
+    recover_direct, recover_integrated, seal,
 };
 use nuvo_secrets::ExclusionFilter;
 use serde_json::{Value, json};
@@ -300,6 +300,62 @@ fn pre_seal_missing_file_fact_fails_even_with_contiguous_events_and_successful_r
         } else {
             assert!(result.is_err());
             assert!(w.read_receipt().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn expiry_on_either_side_of_terminal_preserves_the_recovered_journal() {
+    for open_checks in [1, 2, 3] {
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let mut original = writer(root.path(), "direct-cortex");
+        completed(&mut original, "direct-cortex");
+        let remaining = Cell::new(open_checks);
+        let result = finish_in_window(&mut original, TIME, "completed", 2, &|| {
+            let checks = remaining.get();
+            remaining.set(checks.saturating_sub(1usize));
+            checks > 0
+        })
+        .unwrap();
+        if open_checks == 1 {
+            assert!(matches!(result, FinishOutcome::ExpiredBeforeTerminal));
+            assert!(
+                original
+                    .events()
+                    .iter()
+                    .all(|event| event["event"] != "run_terminal")
+            );
+        } else {
+            assert!(matches!(result, FinishOutcome::ExpiredAfterTerminal));
+        }
+        let generation = original.generation();
+        drop(original);
+
+        let mut recovered = writer(root.path(), "direct-cortex");
+        assert_eq!(recovered.generation(), generation + 1);
+        if open_checks == 1 {
+            assert!(matches!(
+                seal(&mut recovered, TIME),
+                Err(nuvo_receipt::ReceiptError::TerminalEvidence)
+            ));
+        } else {
+            let receipt = seal(&mut recovered, TIME).unwrap();
+            assert_eq!(
+                receipt.canonical_json,
+                recovered.read_receipt().unwrap().unwrap()
+            );
+            assert_eq!(receipt.sha256, seal(&mut recovered, TIME).unwrap().sha256);
+            assert_eq!(
+                recovered
+                    .events()
+                    .iter()
+                    .filter(|event| event["event"] == "receipt_sealed")
+                    .count(),
+                1
+            );
         }
     }
 }

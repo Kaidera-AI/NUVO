@@ -8,6 +8,8 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
 use crate::{HttpRequest, HttpResponse, MAX_BODY_BYTES, Refusal, Transport, WireFormat};
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub struct HttpTransport {
     client: Client,
 }
@@ -21,7 +23,7 @@ impl HttpTransport {
             .http1_only()
             .connection_verbose(false)
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|_| Refusal::Unavailable)?;
         Ok(Self { client })
@@ -57,8 +59,12 @@ impl Transport for HttpTransport {
             outgoing = outgoing.header(name, value);
         }
 
+        let outgoing = outgoing.body(request.body.to_vec());
+        let remaining = (request.remaining)()
+            .filter(|duration| !duration.is_zero())
+            .ok_or(Refusal::WindowExpired)?;
         let response = outgoing
-            .body(request.body.to_vec())
+            .timeout(remaining.min(REQUEST_TIMEOUT))
             .send()
             .map_err(|_| Refusal::Unavailable)?;
         let status = response.status().as_u16();

@@ -1,6 +1,8 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
+use std::time::Duration;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nuvo_guard::{Effect, EffectGate, FileOperation, WorkspaceGuard};
 use nuvo_journal::{JournalError, Writer};
@@ -32,17 +34,18 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> Gateway<P> {
         writer: &Writer,
         input: &RunInput<'_>,
         request: &Value,
-        within_window: &dyn Fn() -> bool,
+        remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<Option<Result<ModelResponse, Refusal>>, JournalError> {
         writer.ensure_healthy()?;
         let bytes = writer.filter().encode(Sink::Journal, request)?;
-        if !within_window() {
+        if remaining().is_none() {
             return Ok(None);
         }
         Ok(Some(self.provider.respond(ModelRequest {
             wire: input.wire,
             model: input.requested_model,
             input: &bytes,
+            remaining,
         })))
     }
 

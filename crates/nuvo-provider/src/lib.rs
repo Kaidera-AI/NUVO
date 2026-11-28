@@ -7,6 +7,8 @@ mod catalogue;
 mod http;
 mod wire;
 
+use std::time::Duration;
+
 pub use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,6 +44,8 @@ pub struct ModelRequest<'a> {
     /// UTF-8 JSON object containing the wire's input/messages and allowed options.
     /// The client adds the bound model and controls streaming and retention.
     pub input: &'a [u8],
+    /// Read the remaining admission window at dispatch. None closes the window.
+    pub remaining: &'a dyn Fn() -> Option<Duration>,
 }
 
 pub trait Provider {
@@ -56,6 +60,7 @@ pub enum Refusal {
     InvalidCatalogue,
     MissingSlot,
     AuthorityMismatch,
+    WindowExpired,
     InvalidInput,
     CredentialUnavailable,
     ProviderAuth,
@@ -75,6 +80,7 @@ impl Refusal {
             Self::InvalidCatalogue | Self::InvalidInput => "invalid_input",
             Self::MissingSlot => "missing_provider",
             Self::AuthorityMismatch => "scope_mismatch",
+            Self::WindowExpired => "work_held",
             Self::CredentialUnavailable | Self::ProviderAuth => "provider_auth",
             Self::RateLimited => "provider_rate_limited",
             Self::Exhausted | Self::Unavailable => "provider_unavailable",
@@ -133,6 +139,7 @@ pub struct HttpRequest<'a> {
     pub wire: WireFormat,
     pub body: &'a [u8],
     pub credential: Option<&'a str>,
+    pub remaining: &'a dyn Fn() -> Option<Duration>,
 }
 
 pub struct HttpResponse {
@@ -192,6 +199,7 @@ impl<T: Transport, C: CredentialResolver> Provider for ProviderClient<'_, T, C> 
         if request.wire != self.slot.wire || request.model != self.model {
             return Err(Refusal::AuthorityMismatch);
         }
+        let remaining = request.remaining;
         let body = wire::encode(request)?;
         let credential = self
             .credential_reference
@@ -210,6 +218,7 @@ impl<T: Transport, C: CredentialResolver> Provider for ProviderClient<'_, T, C> 
             wire: self.slot.wire,
             body: &body,
             credential: credential.as_deref(),
+            remaining,
         })?;
         wire::decode(response, self.slot, credential.as_deref())
     }

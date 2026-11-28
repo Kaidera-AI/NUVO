@@ -163,8 +163,17 @@ pub fn finish(
     outcome: &str,
     elapsed_ms: u64,
 ) -> Result<SealedReceipt, ReceiptError> {
-    finish_in_window(writer, timestamp, outcome, elapsed_ms, &|| true)?
-        .ok_or(ReceiptError::TerminalEvidence)
+    match finish_in_window(writer, timestamp, outcome, elapsed_ms, &|| true)? {
+        FinishOutcome::Sealed(receipt) => Ok(receipt),
+        _ => Err(ReceiptError::TerminalEvidence),
+    }
+}
+
+pub enum FinishOutcome {
+    Sealed(SealedReceipt),
+    ExpiredBeforeTerminal,
+    /// No completion can be emitted. A later recovery may seal the existing prefix.
+    ExpiredAfterTerminal,
 }
 
 /// Finish only while the caller's admission remains open.
@@ -174,9 +183,9 @@ pub fn finish_in_window(
     outcome: &str,
     elapsed_ms: u64,
     within_window: &dyn Fn() -> bool,
-) -> Result<Option<SealedReceipt>, ReceiptError> {
+) -> Result<FinishOutcome, ReceiptError> {
     if !within_window() {
-        return Ok(None);
+        return Ok(FinishOutcome::ExpiredBeforeTerminal);
     }
     writer.ensure_healthy()?;
     if writer
@@ -196,12 +205,16 @@ pub fn finish_in_window(
     validate_records(&proposed, writer.filter())?;
     project::project(&proposed, writer.filter())?;
     if !within_window() {
-        return Ok(None);
+        return Ok(FinishOutcome::ExpiredBeforeTerminal);
     }
     writer.append_fact("nuvo", "run_terminal", timestamp, data)?;
     if !within_window() {
-        return Ok(None);
+        return Ok(FinishOutcome::ExpiredAfterTerminal);
     }
     let receipt = seal(writer, timestamp)?;
-    Ok(within_window().then_some(receipt))
+    Ok(if within_window() {
+        FinishOutcome::Sealed(receipt)
+    } else {
+        FinishOutcome::ExpiredAfterTerminal
+    })
 }

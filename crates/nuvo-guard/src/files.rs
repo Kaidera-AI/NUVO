@@ -347,9 +347,17 @@ impl<'a> PinnedFile<'a> {
         }
         let file = self.exclusive_create(name)?;
         self.file = Some(file);
-        if self.revalidate().is_err() {
-            self.rollback_empty_creation(name, effect_allowed)?;
-            return Err(GuardRefusal::PathChanged);
+        let valid = self.revalidate().is_ok();
+        let still_allowed = effect_allowed();
+        if !valid || !still_allowed {
+            // The admitted exclusive creation authorizes compensating unlink of
+            // only this unchanged empty inode, even after the window closes.
+            self.rollback_empty_creation(name)?;
+            return Err(if still_allowed {
+                GuardRefusal::PathChanged
+            } else {
+                GuardRefusal::EffectNotAuthorized
+            });
         }
         Ok(())
     }
@@ -394,16 +402,16 @@ impl<'a> PinnedFile<'a> {
         Err(GuardRefusal::GuardDenied)
     }
 
-    fn rollback_empty_creation(&self, name: &str, effect_allowed: &dyn Fn() -> bool) -> Result<()> {
+    fn rollback_empty_creation(&self, name: &str) -> Result<()> {
         let file = self.file.as_ref().ok_or(GuardRefusal::EffectUncertain)?;
-        if unlink_empty_creation(&self.parent, name, file, effect_allowed)? {
+        if unlink_empty_creation(&self.parent, name, file)? {
             return Ok(());
         }
         // Linux creation resolves from the workspace root. A replacement
         // parent may contain the new inode, so check that descriptor as well.
         #[cfg(target_os = "linux")]
         if let Ok((parent, _)) = self.call.workspace.parent(&self.call.path)
-            && unlink_empty_creation(&parent, name, file, effect_allowed)?
+            && unlink_empty_creation(&parent, name, file)?
         {
             return Ok(());
         }
@@ -447,12 +455,7 @@ impl<'a> PinnedFile<'a> {
     }
 }
 
-fn unlink_empty_creation(
-    parent: &File,
-    name: &str,
-    created: &File,
-    effect_allowed: &dyn Fn() -> bool,
-) -> Result<bool> {
+fn unlink_empty_creation(parent: &File, name: &str, created: &File) -> Result<bool> {
     let uncertain = |_| GuardRefusal::EffectUncertain;
     let original = created.metadata().map_err(uncertain)?;
     if original.nlink() == 0 {
@@ -474,9 +477,6 @@ fn unlink_empty_creation(
         return Ok(false);
     }
     if stamp(&created.metadata().map_err(uncertain)?) != stamp(&original) {
-        return Err(GuardRefusal::EffectUncertain);
-    }
-    if !effect_allowed() {
         return Err(GuardRefusal::EffectUncertain);
     }
     fs::unlinkat(parent, name, fs::AtFlags::empty()).map_err(|_| GuardRefusal::EffectUncertain)?;
@@ -741,14 +741,23 @@ mod tests {
             .unwrap();
         // Supply two ordinary fixture directories to make the identity mismatch
         // deterministic without depending on how the OS schedules a rename.
-        let mut target = PinnedFile {
-            call: &call,
-            parent: open_root(&root.join("spare"), &[]).unwrap(),
-            file: None,
-        };
-        assert_eq!(target.create(&|| true), Err(GuardRefusal::PathChanged));
-        assert!(!root.join("admitted/fixture.txt").exists());
-        assert!(!root.join("spare/fixture.txt").exists());
+        for (expire_during_create, refusal) in [
+            (false, GuardRefusal::PathChanged),
+            (true, GuardRefusal::EffectNotAuthorized),
+        ] {
+            let mut target = PinnedFile {
+                call: &call,
+                parent: open_root(&root.join("spare"), &[]).unwrap(),
+                file: None,
+            };
+            let first_check = std::cell::Cell::new(true);
+            assert_eq!(
+                target.create(&|| first_check.replace(false) || !expire_during_create),
+                Err(refusal)
+            );
+            assert!(!root.join("admitted/fixture.txt").exists());
+            assert!(!root.join("spare/fixture.txt").exists());
+        }
     }
 
     #[test]
@@ -759,7 +768,7 @@ mod tests {
         let created = File::create(root.join("created")).unwrap();
         std_fs::write(root.join("unrelated"), b"unrelated fixture").unwrap();
         assert_eq!(
-            unlink_empty_creation(&parent, "unrelated", &created, &|| true),
+            unlink_empty_creation(&parent, "unrelated", &created),
             Ok(false)
         );
         assert_eq!(
@@ -769,7 +778,7 @@ mod tests {
 
         std_fs::write(root.join("created"), b"changed fixture").unwrap();
         assert_eq!(
-            unlink_empty_creation(&parent, "created", &created, &|| true),
+            unlink_empty_creation(&parent, "created", &created),
             Err(GuardRefusal::EffectUncertain),
         );
         assert_eq!(

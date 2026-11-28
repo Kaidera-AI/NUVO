@@ -1,12 +1,15 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeSet, time::Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use nuvo_guard::WorkspaceGuard;
 use nuvo_journal::{JournalError, Writer};
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
-use nuvo_receipt::{ReceiptError, SealedReceipt, finish_in_window};
+use nuvo_receipt::{FinishOutcome, ReceiptError, SealedReceipt, finish_in_window};
 use nuvo_secrets::Sink;
 use nuvo_skills::{LoadedSkill, SkillRoot};
 use serde_json::{Value, json};
@@ -77,16 +80,16 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: RunInput<'_>,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_in_window(writer, input, &|| true)
+        self.run_in_window(writer, input, &|| Some(Duration::MAX))
     }
 
     pub fn run_in_window(
         &mut self,
         writer: &mut Writer,
         input: RunInput<'_>,
-        within_window: &dyn Fn() -> bool,
+        remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, None, within_window)
+        self.run_task(writer, input, None, remaining)
     }
 
     /// The admission must supply the trusted root, lock digest and named slug.
@@ -98,7 +101,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         trusted_root: Option<SkillRoot<'_>>,
         slug: &str,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, Some((trusted_root, slug)), &|| true)
+        self.run_task(writer, input, Some((trusted_root, slug)), &|| {
+            Some(Duration::MAX)
+        })
     }
 
     fn run_task(
@@ -106,10 +111,11 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: RunInput<'_>,
         skill: Option<(Option<SkillRoot<'_>>, &str)>,
-        within_window: &dyn Fn() -> bool,
+        remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<RunOutcome, EngineError> {
+        let within_window = || remaining().is_some();
         let run_started = Instant::now();
-        if !within_window() || !prepare(writer, &input, within_window)? {
+        if !within_window() || !prepare(writer, &input, &within_window)? {
             return hold(writer, json!({"code":"work_held","stage":"turn"}));
         }
         let (pin, body) = if let Some((root, slug)) = skill {
@@ -134,7 +140,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                         refusal.contract_code(),
                         "skill",
                         run_started,
-                        within_window,
+                        &within_window,
                     );
                 }
             }
@@ -144,7 +150,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
 
         let outcome = {
             let mut conversation = Conversation::new(input.wire, input.task, body);
-            self.drive(writer, &input, &mut conversation, within_window)
+            self.drive(writer, &input, &mut conversation, remaining)
         };
         if let Some((slug, sha256)) = pin {
             let reason = match &outcome {
@@ -165,10 +171,13 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 &utc_now()?,
                 "completed",
                 elapsed_ms(run_started),
-                within_window,
+                &within_window,
             )? {
-                Some(receipt) => Ok(RunOutcome::Completed(receipt)),
-                None => park(writer, input.turn_id, "work_held", "turn"),
+                FinishOutcome::Sealed(receipt) => Ok(RunOutcome::Completed(receipt)),
+                FinishOutcome::ExpiredBeforeTerminal => {
+                    park(writer, input.turn_id, "work_held", "turn")
+                }
+                FinishOutcome::ExpiredAfterTerminal => Ok(RunOutcome::Parked),
             },
             TurnResult::Failed(code, stage) => failed(
                 writer,
@@ -176,7 +185,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 code,
                 stage,
                 run_started,
-                within_window,
+                &within_window,
             ),
             TurnResult::Parked(code, stage) => park(writer, input.turn_id, code, stage),
         }
@@ -187,14 +196,15 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: &RunInput<'_>,
         conversation: &mut Conversation,
-        within_window: &dyn Fn() -> bool,
+        remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<TurnResult, EngineError> {
+        let within_window = || remaining().is_some();
         let mut call_no = 0;
         for index in 1..=MAX_MODEL_CALLS {
             let model_call_id = format!("model-{index}");
             let req = conversation.request();
             let call_started = Instant::now();
-            let response = match self.gateway.model(writer, input, &req, within_window) {
+            let response = match self.gateway.model(writer, input, &req, remaining) {
                 Ok(Some(response)) => response,
                 Ok(None) => return Ok(TurnResult::Parked("work_held", "provider")),
                 Err(JournalError::Filter(_)) => {
@@ -208,6 +218,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             let elapsed = elapsed_ms(call_started);
             let response = match response {
                 Ok(response) => response,
+                Err(Refusal::WindowExpired) => {
+                    return Ok(TurnResult::Parked("work_held", "provider"));
+                }
                 Err(Refusal::UnrecordableServedModel) => {
                     fail_model(
                         writer,
@@ -294,7 +307,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                     call_no,
                     &utc_now()?,
                     call,
-                    within_window,
+                    &within_window,
                 )? {
                     ToolStep::WindowClosed => return Ok(TurnResult::Parked("work_held", "tool")),
                     ToolStep::Uncertain => {
@@ -524,8 +537,9 @@ fn failed(
         elapsed_ms(start),
         within_window,
     )? {
-        Some(receipt) => Ok(RunOutcome::Failed(receipt)),
-        None => park(writer, turn, "work_held", "turn"),
+        FinishOutcome::Sealed(receipt) => Ok(RunOutcome::Failed(receipt)),
+        FinishOutcome::ExpiredBeforeTerminal => park(writer, turn, "work_held", "turn"),
+        FinishOutcome::ExpiredAfterTerminal => Ok(RunOutcome::Parked),
     }
 }
 
