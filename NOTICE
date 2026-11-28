@@ -1,0 +1,34 @@
+NUVO
+Copyright 2026 Kaidera AI
+
+This product is licensed under the Apache License, Version 2.0. The full
+licence text is in the LICENSE file beside this one.
+
+Attributions
+
+No third-party source code is included in this pre-release: the repository
+holds NUVO's own code only. When a third-party component enters the build, its
+NOTICE content is copied verbatim into this file before the release that first
+carries it, and the component is listed in CREDITS.md with its licence and the exact
+commit that licence was read at.
+
+The Apache-2.0 projects whose design, interfaces and, later, dependency closure
+NUVO draws on, and whose attribution this file will carry once their code is
+included:
+
+  Agent Client Protocol, Rust SDK      https://github.com/agentclientprotocol/rust-sdk
+  genai                               https://github.com/jeremychone/rust-genai
+  Model Context Protocol, Rust SDK    https://github.com/modelcontextprotocol/rust-sdk
+  NVIDIA Switchyard                   https://github.com/NVIDIA-NeMo/Switchyard
+  goose                               https://github.com/aaif-goose/goose
+  Codex                               https://github.com/openai/codex
+  ForgeCode                           https://github.com/tailcallhq/forgecode
+  Orcacode harness                    https://github.com/okikorg/orca-harness
+  Gemini CLI                          https://github.com/google-gemini/gemini-cli
+  Qwen Code                           https://github.com/QwenLM/qwen-code
+
+Copyright in each of those projects is held by its own authors. Read each
+project's LICENSE and NOTICE at the commit recorded in CREDITS.md.
+
+NUVO's own dependencies are checked at build time, and a component whose terms
+the licence policy does not admit is refused before it can enter a release.
