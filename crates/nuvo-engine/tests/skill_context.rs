@@ -1,7 +1,13 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{cell::RefCell, fs, os::unix::fs::symlink, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    rc::Rc,
+};
 
 use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
 use nuvo_guard::{GuardRefusal, Rule, WorkspaceGuard};
@@ -68,7 +74,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let workspace = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let journal = tempfile::tempdir().unwrap();
+        let journal = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let root = workspace.path().canonicalize().unwrap();
         Self {
             _workspace: workspace,

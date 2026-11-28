@@ -562,15 +562,10 @@ mod tests {
             br#"{"fixture":true}"#
         );
     }
-}
-
-#[cfg(test)]
-mod root_handle_controls {
-    use super::*;
 
     #[test]
     fn writes_use_the_supplied_root_handle() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = temp();
         let root = File::open(directory.path()).unwrap();
         let id = "01890abc-def0-7123-8abc-1234567890a1";
         let writer = Writer::acquire_at(
