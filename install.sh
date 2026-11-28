@@ -261,6 +261,7 @@ def directory_chain(path, create=False):
 
 def inventory(payload, system):
     files = {}
+    directories = []
     for base, dirs, names in os.walk(payload, followlinks=False):
         for entry in dirs + names:
             path = Path(base) / entry
@@ -271,11 +272,14 @@ def inventory(payload, system):
                     or (directory and not stat.S_ISDIR(meta.st_mode))
                     or (not directory and (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1))):
                 raise InstallError("extracted payload layout refused")
-            if not directory:
+            if directory:
+                directories.append(relative)
+            else:
                 files[relative] = digest(path)
-    if not (COMMON | {EXECUTABLES[system]}) <= files.keys() or len(files) > MAX_FILES:
+    if (not (COMMON | {EXECUTABLES[system]}) <= files.keys()
+            or len(files) + len(directories) > MAX_FILES):
         raise InstallError("extracted payload is incomplete")
-    return files
+    return files, sorted(directories)
 
 
 def install_verified(archive, manifest_digest, prefix, system, target):
@@ -291,7 +295,7 @@ def install_verified(archive, manifest_digest, prefix, system, target):
         payload = Path(scratch) / "payload"
         payload.mkdir()
         extract(archive, payload, system)
-        files = inventory(payload, system)
+        files, directories = inventory(payload, system)
         build = json.loads((payload / "release.json").read_bytes())
         if (build.get("version") != VERSION or build.get("target") != target
                 or not re.fullmatch(r"[0-9a-f]{40}", build.get("commit", ""))
@@ -301,7 +305,8 @@ def install_verified(archive, manifest_digest, prefix, system, target):
         if result.returncode or result.stdout != f"nuvo {VERSION}\n".encode():
             raise InstallError("binary version proof failed")
         (payload / MARKER).write_text(json.dumps({
-            "schema":1, "system":system, "files":files, "archive_sha256":manifest_digest,
+            "schema":1, "system":system, "files":files, "directories":directories,
+            "archive_sha256":manifest_digest,
         }, sort_keys=True), encoding="ascii")
         payload.rename(package)
         try:
@@ -362,42 +367,75 @@ def owned_install(package, link):
         meta = path.lstat()
         if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or digest(path) != expected:
             raise InstallError("installed file has changed")
-    return files
+    # Records written before directories were inventoried prove only file parents.
+    file_parents = {parent.as_posix() for name in files for parent in Path(name).parents
+                    if parent != Path(".")}
+    directories = record.get("directories", list(file_parents))
+    if (not isinstance(directories, list) or len(directories) + len(files) > MAX_FILES
+            or any(not isinstance(name, str) or not safe_member(name, system, directory=True)
+                   for name in directories)):
+        raise InstallError("install record refused")
+    known_dirs = set(directories)
+    if len(known_dirs) != len(directories) or not file_parents <= known_dirs:
+        raise InstallError("install record refused")
+
+    def walk_error(error):
+        raise error
+
+    for base, dirs, names in os.walk(package, onerror=walk_error, followlinks=False):
+        for name in dirs:
+            path = Path(base) / name
+            if path.relative_to(package).as_posix() not in known_dirs:
+                raise InstallError("untracked contents in NUVO install; move them out and retry")
+            directory_chain(path)
+        for name in names:
+            path = Path(base) / name
+            if path != marker and path.relative_to(package).as_posix() not in files:
+                raise InstallError("untracked contents in NUVO install; move them out and retry")
+    return files, known_dirs, raw
 
 
-def uninstall(prefix, data, purge):
+def uninstall(prefix, purge):
     package = prefix / "libexec" / "nuvo"
     link = prefix / "bin" / "nuvo"
     if os.path.lexists(package):
         if os.path.lexists(link):
             directory_chain(link.parent)
-        files = owned_install(package, link)
+        files, directories, record_bytes = owned_install(package, link)
         if os.path.lexists(link):
             link.unlink()
             print("removed bin/nuvo")
-        parents = set()
         for name in sorted(files):
             path = package / name
             if os.path.lexists(path):
                 path.unlink()
                 print(f"removed libexec/nuvo/{name}")
-            parents.update(parent for parent in path.parents if parent.is_relative_to(package))
-        (package / MARKER).unlink()
-        print(f"removed libexec/nuvo/{MARKER}")
-        for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
+        for name in sorted(directories, key=lambda path: (-path.count("/"), path)):
             try:
-                parent.rmdir()
-            except OSError:
-                # A directory with untracked contents is left intact.
+                (package / name).rmdir()
+            except FileNotFoundError:
                 pass
+        directory = os.open(package, DIR_FLAGS)
+        try:
+            if set(os.listdir(directory)) != {MARKER}:
+                raise InstallError("untracked contents in NUVO install; move them out and retry")
+            os.unlink(MARKER, dir_fd=directory)
+            try:
+                package.rmdir()
+            except OSError:
+                # Keep a usable install record if the final removal fails.
+                fd = os.open(MARKER, FILE_FLAGS | os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                             0o600, dir_fd=directory)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(record_bytes)
+                raise
+        finally:
+            os.close(directory)
+        print(f"removed libexec/nuvo/{MARKER}")
     elif os.path.lexists(link):
         raise InstallError("binary has no NUVO install record")
-    if purge and os.path.lexists(data):
-        directory_chain(data)
-        if not shutil.rmtree.avoids_symlink_attacks:
-            raise InstallError("safe state purge is unavailable")
-        shutil.rmtree(data)
-        print("removed NUVO user state")
+    if purge:
+        print("No recorded NUVO user state to purge")
 
 
 def main():
@@ -406,14 +444,14 @@ def main():
     mode.add_argument("--from", dest="staged", type=Path, metavar="DIR")
     mode.add_argument("--uninstall", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
-    parser.add_argument("--purge", action="store_true")
+    parser.add_argument("--purge", action="store_true",
+                        help="request state cleanup; only recorded NUVO state is eligible")
     try:
         args = parser.parse_args()
         if args.purge and not args.uninstall:
             raise InstallError("--purge requires --uninstall")
         if args.uninstall:
-            state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "nuvo"
-            uninstall(args.prefix, state, args.purge)
+            uninstall(args.prefix, args.purge)
         else:
             system, target = host_platform()
             install(args.staged, args.prefix, system, target)

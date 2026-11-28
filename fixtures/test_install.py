@@ -145,7 +145,7 @@ class InstallFixtures(unittest.TestCase):
                 call.assert_not_called()
             self.assertFalse(prefix.exists())
 
-    def test_uninstall_reports_owned_files_and_preserves_data_until_purge(self):
+    def test_uninstall_and_purge_preserve_state_without_a_record(self):
         with tempfile.TemporaryDirectory(prefix="nuvo-uninstall-") as temp:
             root = Path(temp).resolve()
             stage = root / "stage"
@@ -161,15 +161,107 @@ class InstallFixtures(unittest.TestCase):
                 installer.install(stage, prefix, "linux", "x86_64-unknown-linux-gnu")
             self.assertTrue((prefix / "bin" / "nuvo").is_symlink())
             terminal = io.StringIO()
+            args = ["install.sh", "--uninstall", "--prefix", str(prefix)]
             with contextlib.redirect_stdout(terminal):
-                installer.uninstall(prefix, data, False)
+                with patch.object(installer.sys, "argv", args), patch.dict(
+                    installer.os.environ, {"XDG_STATE_HOME": str(data.parent)}
+                ):
+                    self.assertEqual(installer.main(), 0)
             self.assertIn("removed bin/nuvo", terminal.getvalue())
             self.assertIn("removed libexec/nuvo/nuvo", terminal.getvalue())
             self.assertIn("removed libexec/nuvo/LICENSE", terminal.getvalue())
             self.assertFalse((prefix / "libexec" / "nuvo").exists())
             self.assertEqual(journal.read_bytes(), b"synthetic user state")
-            installer.uninstall(prefix, data, True)
-            self.assertFalse(data.exists())
+            terminal = io.StringIO()
+            with contextlib.redirect_stdout(terminal):
+                with patch.object(installer.sys, "argv", args + ["--purge"]), patch.dict(
+                    installer.os.environ, {"XDG_STATE_HOME": str(data.parent)}
+                ):
+                    self.assertEqual(installer.main(), 0)
+            self.assertEqual(journal.read_bytes(), b"synthetic user state")
+            self.assertIn("No recorded NUVO user state to purge", terminal.getvalue())
+
+    def test_untracked_package_file_refuses_then_uninstall_and_reinstall_succeed(self):
+        with tempfile.TemporaryDirectory(prefix="nuvo-untracked-") as temp:
+            root = Path(temp).resolve()
+            stage = root / "stage"
+            stage.mkdir()
+            archive = stage / installer.ARCHIVES["linux"]
+            make_archive(archive)
+            public = sign_fixture(root, stage, file_hash(archive.read_bytes()))
+            prefix = root / "prefix"
+            package = prefix / "libexec" / "nuvo"
+            link = prefix / "bin" / "nuvo"
+            args = ["install.sh", "--uninstall", "--prefix", str(prefix)]
+
+            with patch.object(installer, "RELEASE_PUBLIC_KEY", public):
+                installer.install(stage, prefix, "linux", "x86_64-unknown-linux-gnu")
+                marker_path = package / installer.MARKER
+                old_record = json.loads(marker_path.read_bytes())
+                old_record.pop("directories", None)
+                marker_path.write_text(json.dumps(old_record))
+                marker = marker_path.read_bytes()
+                untracked = package / "personal.txt"
+                untracked.write_bytes(b"untracked")
+                stderr = io.StringIO()
+                with patch.object(installer.sys, "argv", args), contextlib.redirect_stderr(stderr):
+                    self.assertEqual(installer.main(), 1)
+                self.assertIn("untracked", stderr.getvalue())
+                self.assertEqual(untracked.read_bytes(), b"untracked")
+                self.assertEqual((package / installer.MARKER).read_bytes(), marker)
+                self.assertTrue(link.is_symlink())
+                self.assertTrue((package / "nuvo").is_file())
+                with self.assertRaisesRegex(installer.InstallError, "existing install path"):
+                    installer.install(stage, prefix, "linux", "x86_64-unknown-linux-gnu")
+                untracked.rename(root / "saved-personal.txt")
+                with patch.object(installer.sys, "argv", args):
+                    self.assertEqual(installer.main(), 0)
+                self.assertFalse(package.exists())
+                installer.install(stage, prefix, "linux", "x86_64-unknown-linux-gnu")
+                self.assertTrue(link.is_symlink())
+                self.assertEqual((root / "saved-personal.txt").read_bytes(), b"untracked")
+
+                rmdir = Path.rmdir
+                late_file = package / "late.txt"
+                def create_late_file(path):
+                    if path == package:
+                        late_file.write_bytes(b"created during removal")
+                    return rmdir(path)
+
+                marker = marker_path.read_bytes()
+                with patch.object(Path, "rmdir", create_late_file):
+                    with patch.object(installer.sys, "argv", args), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(installer.main(), 1)
+                self.assertEqual(marker_path.read_bytes(), marker)
+                self.assertEqual(late_file.read_bytes(), b"created during removal")
+                late_file.rename(root / "saved-late.txt")
+                with patch.object(installer.sys, "argv", args):
+                    self.assertEqual(installer.main(), 0)
+                self.assertFalse(package.exists())
+
+    def test_inventory_removes_recorded_empty_app_directory(self):
+        with tempfile.TemporaryDirectory(prefix="nuvo-app-layout-") as temp:
+            root = Path(temp).resolve()
+            prefix = root / "prefix"
+            target = "aarch64-apple-darwin"
+            def extract_fixture(_archive, payload, _system):
+                executable = payload / installer.EXECUTABLES["macos"]
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"#!/bin/sh\nprintf 'nuvo 0.1.0\\n'\n")
+                executable.chmod(0o755)
+                (executable.parent.parent / "Resources").mkdir()
+                (payload / "LICENSE").write_text("fixture licence")
+                (payload / "NOTICE").write_text("fixture notice")
+                (payload / "release.json").write_text(json.dumps({
+                    "version": installer.VERSION, "target": target, "commit": "1" * 40,
+                    "nuvo_sha256": file_hash(executable.read_bytes()),
+                }))
+
+            with patch.object(installer, "extract", extract_fixture):
+                installer.install_verified(root / "fixture.zip", "0" * 64, prefix, "macos", target)
+            self.assertTrue((prefix / "libexec/nuvo/Nuvo.app/Contents/Resources").is_dir())
+            installer.uninstall(prefix, False)
+            self.assertFalse((prefix / "libexec/nuvo").exists())
 
 
 if __name__ == "__main__":
