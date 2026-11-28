@@ -8,3 +8,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
+sha2 = "=0.10.9"

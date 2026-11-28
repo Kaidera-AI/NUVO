@@ -847,6 +847,10 @@ version = "0.1.0"
 [[package]]
 name = "nuvo-guard"
 version = "0.1.0"
+dependencies = [
+ "rustix",
+ "sha2",
+]
 
 [[package]]
 name = "nuvo-journal"
@@ -907,6 +911,10 @@ version = "0.1.0"
 [[package]]
 name = "nuvo-tools"
 version = "0.1.0"
+dependencies = [
+ "nuvo-guard",
+ "tempfile",
+]
 
 [[package]]
 name = "once_cell"

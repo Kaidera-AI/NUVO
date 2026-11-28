@@ -1,7 +1,20 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! Guard port for authorizing a scoped file operation.
+//! Authorization and descriptor-backed access to a single admitted workspace.
+
+mod files;
+mod policy;
+
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub use files::{DirectoryEntry, Effect, EffectGate, MAX_FILE_BYTES, PreparedWrite};
+pub use policy::Rule;
+use policy::{RelativePath, Scope};
 
 pub trait Guard {
     type Request;
@@ -9,4 +22,108 @@ pub trait Guard {
     type Refusal;
 
     fn authorize(&self, request: Self::Request) -> Result<Self::AuthorizedCall, Self::Refusal>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileOperation {
+    Read,
+    List,
+    Grep,
+    Write,
+    Edit,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuardRefusal {
+    PathOutOfScope,
+    PathEscape,
+    CredentialPath,
+    GuardDenied,
+    PathChanged,
+    NotFound,
+    InputUnavailable,
+    LimitExceeded,
+    EffectNotAuthorized,
+    EffectUncertain,
+}
+
+impl GuardRefusal {
+    pub const fn contract_code(self) -> &'static str {
+        match self {
+            Self::PathOutOfScope => "path_out_of_scope",
+            Self::PathEscape => "path_escape",
+            Self::CredentialPath => "credential_path",
+            Self::PathChanged
+            | Self::GuardDenied
+            | Self::LimitExceeded
+            | Self::EffectNotAuthorized => "guard_denied",
+            Self::NotFound | Self::InputUnavailable => "input_unavailable",
+            Self::EffectUncertain => "effect_uncertain",
+        }
+    }
+}
+
+pub struct Request {
+    pub operation: FileOperation,
+    pub path: String,
+}
+
+pub struct WorkspaceGuard {
+    workspace: Arc<Workspace>,
+}
+
+struct Workspace {
+    root_path: PathBuf,
+    root: File,
+    scope: Scope,
+}
+
+pub struct AuthorizedCall {
+    workspace: Arc<Workspace>,
+    operation: FileOperation,
+    path: RelativePath,
+}
+
+impl WorkspaceGuard {
+    /// The caller loads these rules from the authenticated admission or
+    /// owner-only profile. Any private paths under the workspace, including the
+    /// active token and other harness homes, belong in `protected`.
+    pub fn open(
+        root: &Path,
+        read: &[Rule<'_>],
+        write: &[Rule<'_>],
+        protected: &[Rule<'_>],
+    ) -> Result<Self, GuardRefusal> {
+        let scope = Scope::new(read, write, protected)?;
+        let root_handle = files::open_root(root)?;
+        Ok(Self {
+            workspace: Arc::new(Workspace {
+                root_path: root.to_owned(),
+                root: root_handle,
+                scope,
+            }),
+        })
+    }
+}
+
+impl Guard for WorkspaceGuard {
+    type Request = Request;
+    type AuthorizedCall = AuthorizedCall;
+    type Refusal = GuardRefusal;
+
+    fn authorize(&self, request: Request) -> Result<AuthorizedCall, GuardRefusal> {
+        let path = RelativePath::parse(&request.path, request.operation == FileOperation::List)?;
+        self.workspace.scope.authorize(&path, request.operation)?;
+        Ok(AuthorizedCall {
+            workspace: Arc::clone(&self.workspace),
+            operation: request.operation,
+            path,
+        })
+    }
+}
+
+impl AuthorizedCall {
+    pub fn path(&self) -> &str {
+        self.path.as_str()
+    }
 }

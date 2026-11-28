@@ -1,0 +1,443 @@
+// Copyright 2026 Kaidera AI
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    fs::{File, Metadata},
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path},
+};
+
+use rustix::{
+    fs::{self, Dir, Mode, OFlags},
+    io::Errno,
+};
+use sha2::{Digest, Sha256};
+
+use crate::{AuthorizedCall, FileOperation, GuardRefusal, Workspace, policy::RelativePath};
+
+pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+const MAX_DIRECTORY_ENTRIES: usize = 1024;
+type Result<T> = std::result::Result<T, GuardRefusal>;
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub directory: bool,
+    path: String,
+}
+
+impl DirectoryEntry {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Effect {
+    pub path: String,
+    pub operation: FileOperation,
+    pub previous: Option<[u8; 32]>,
+    pub intended: [u8; 32],
+}
+
+impl Effect {
+    pub fn changed(&self) -> bool {
+        self.previous != Some(self.intended)
+    }
+}
+
+/// The engine binds these calls to its current lease, turn and effect key.
+/// A successful commitment precedes every operation that can change bytes.
+pub trait EffectGate {
+    fn commit_effect(&mut self, effect: &Effect) -> bool;
+    fn confirm_effect(&mut self, effect: &Effect) -> bool;
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Object {
+    device: u64,
+    inode: u64,
+}
+
+impl Object {
+    fn from_metadata(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    fn from_file(file: &File) -> Result<Self> {
+        Ok(Self::from_metadata(&metadata(file)?))
+    }
+}
+
+fn metadata(file: &File) -> Result<Metadata> {
+    file.metadata().map_err(|_| GuardRefusal::InputUnavailable)
+}
+
+fn dir_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn file_flags(access: OFlags) -> OFlags {
+    access | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY
+}
+
+fn map_open(error: Errno) -> GuardRefusal {
+    match error {
+        Errno::LOOP | Errno::NOTDIR => GuardRefusal::PathEscape,
+        Errno::NOENT => GuardRefusal::NotFound,
+        Errno::ACCESS | Errno::PERM => GuardRefusal::GuardDenied,
+        _ => GuardRefusal::InputUnavailable,
+    }
+}
+
+fn validate(file: &File, device: u64, directory_ok: bool) -> Result<Metadata> {
+    let info = metadata(file)?;
+    if info.dev() != device {
+        return Err(GuardRefusal::PathEscape);
+    }
+    if (directory_ok && info.is_dir()) || (info.is_file() && info.nlink() == 1) {
+        return Ok(info);
+    }
+    Err(GuardRefusal::GuardDenied)
+}
+
+pub(crate) fn open_root(path: &Path) -> Result<File> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(GuardRefusal::PathEscape);
+    }
+    let mut directory = File::from(fs::open("/", dir_flags(), Mode::empty()).map_err(map_open)?);
+    for part in components {
+        let Component::Normal(name) = part else {
+            return Err(GuardRefusal::PathEscape);
+        };
+        directory = open_directory(&directory, Path::new(name))?;
+    }
+    if !metadata(&directory)?.is_dir() {
+        return Err(GuardRefusal::PathEscape);
+    }
+    Ok(directory)
+}
+
+fn open_directory(parent: &File, name: &Path) -> Result<File> {
+    let directory =
+        File::from(fs::openat(parent, name, dir_flags(), Mode::empty()).map_err(map_open)?);
+    if !metadata(&directory)?.is_dir() {
+        return Err(GuardRefusal::PathEscape);
+    }
+    Ok(directory)
+}
+
+impl Workspace {
+    fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
+        let root = open_root(&self.root_path)?;
+        let identity = Object::from_file(&self.root)?;
+        if Object::from_file(&root)? != identity {
+            return Err(GuardRefusal::PathChanged);
+        }
+        let mut directory = root;
+        for name in parts {
+            directory = open_directory(&directory, Path::new(name))?;
+            if Object::from_file(&directory)?.device != identity.device {
+                return Err(GuardRefusal::PathEscape);
+            }
+        }
+        Ok(directory)
+    }
+
+    fn parent<'a>(&self, path: &'a RelativePath) -> Result<(File, &'a str)> {
+        let mut parts: Vec<_> = path.parts().collect();
+        let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
+        Ok((self.directory(parts)?, name))
+    }
+}
+
+fn open_file(parent: &File, name: &str, access: OFlags) -> Result<File> {
+    let file =
+        File::from(fs::openat(parent, name, file_flags(access), Mode::empty()).map_err(map_open)?);
+    validate(&file, Object::from_file(parent)?.device, false)?;
+    Ok(file)
+}
+
+fn stamp(info: &Metadata) -> (Object, u64, i64, i64, i64, i64, u64) {
+    (
+        Object::from_metadata(info),
+        info.len(),
+        info.mtime(),
+        info.mtime_nsec(),
+        info.ctime(),
+        info.ctime_nsec(),
+        info.nlink(),
+    )
+}
+
+fn snapshot(file: &File) -> Result<Vec<u8>> {
+    let previous = metadata(file)?;
+    if !previous.is_file() || previous.nlink() != 1 {
+        return Err(GuardRefusal::GuardDenied);
+    }
+    if previous.len() > MAX_FILE_BYTES as u64 {
+        return Err(GuardRefusal::LimitExceeded);
+    }
+    let mut cursor = file;
+    cursor
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| GuardRefusal::InputUnavailable)?;
+    let mut bytes = Vec::new();
+    cursor
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| GuardRefusal::InputUnavailable)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(GuardRefusal::LimitExceeded);
+    }
+    if stamp(&metadata(file)?) != stamp(&previous) || bytes.len() as u64 != previous.len() {
+        return Err(GuardRefusal::PathChanged);
+    }
+    Ok(bytes)
+}
+
+struct PinnedFile<'a> {
+    call: &'a AuthorizedCall,
+    parent: File,
+    file: Option<File>,
+}
+
+impl<'a> PinnedFile<'a> {
+    fn open(call: &'a AuthorizedCall, access: OFlags, allow_missing: bool) -> Result<Self> {
+        let (parent, name) = call.workspace.parent(&call.path)?;
+        let file = match open_file(&parent, name, access) {
+            Ok(file) => Some(file),
+            Err(GuardRefusal::NotFound) if allow_missing => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self { call, parent, file })
+    }
+
+    fn snapshot(&self) -> Result<Option<Vec<u8>>> {
+        self.file.as_ref().map(snapshot).transpose()
+    }
+
+    // Check the present path against the descriptors we actually selected.
+    // Data IO uses the selected descriptor, never the opened verifier.
+    fn revalidate(&self) -> Result<()> {
+        let changed = |_| GuardRefusal::PathChanged;
+        let (parent, name) = self
+            .call
+            .workspace
+            .parent(&self.call.path)
+            .map_err(changed)?;
+        if Object::from_file(&parent)? != Object::from_file(&self.parent)? {
+            return Err(GuardRefusal::PathChanged);
+        }
+        match (open_file(&parent, name, OFlags::RDONLY), &self.file) {
+            (Err(GuardRefusal::NotFound), None) => Ok(()),
+            (Ok(observed), Some(expected))
+                if Object::from_file(&observed)? == Object::from_file(expected)? =>
+            {
+                validate(expected, Object::from_file(&parent)?.device, false)?;
+                Ok(())
+            }
+            _ => Err(GuardRefusal::PathChanged),
+        }
+    }
+}
+
+impl AuthorizedCall {
+    pub fn snapshot(&self) -> Result<Vec<u8>> {
+        if !matches!(self.operation, FileOperation::Read | FileOperation::Grep) {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        let target = PinnedFile::open(self, OFlags::RDONLY, false)?;
+        target.revalidate()?;
+        let content = target.snapshot()?.ok_or(GuardRefusal::NotFound)?;
+        target.revalidate()?;
+        Ok(content)
+    }
+
+    pub fn children(&self) -> Result<Vec<DirectoryEntry>> {
+        if self.operation != FileOperation::List {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        let directory = self.workspace.directory(self.path.parts())?;
+        let identity = Object::from_file(&directory)?;
+        let entries = Dir::read_from(&directory).map_err(map_open)?;
+        let mut visible = Vec::new();
+        for (index, entry) in entries.enumerate() {
+            if index >= MAX_DIRECTORY_ENTRIES + 2 {
+                return Err(GuardRefusal::LimitExceeded);
+            }
+            let entry = entry.map_err(map_open)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Ok(path) = self.path.child(name) else {
+                continue;
+            };
+            if self
+                .workspace
+                .scope
+                .authorize(&path, FileOperation::Read)
+                .is_err()
+            {
+                continue;
+            }
+            let Ok(fd) = fs::openat(&directory, name, file_flags(OFlags::RDONLY), Mode::empty())
+            else {
+                continue;
+            };
+            let file = File::from(fd);
+            let Ok(info) = validate(&file, identity.device, true) else {
+                continue;
+            };
+            if info.is_dir()
+                && self
+                    .workspace
+                    .scope
+                    .authorize(&path, FileOperation::List)
+                    .is_err()
+            {
+                continue;
+            }
+            visible.push(DirectoryEntry {
+                name: name.to_owned(),
+                directory: info.is_dir(),
+                path: path.as_str().to_owned(),
+            });
+        }
+        let current = self
+            .workspace
+            .directory(self.path.parts())
+            .map_err(|_| GuardRefusal::PathChanged)?;
+        if Object::from_file(&current)? != identity {
+            return Err(GuardRefusal::PathChanged);
+        }
+        visible.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        Ok(visible)
+    }
+
+    pub fn prepare_write(&self) -> Result<PreparedWrite<'_>> {
+        if !matches!(self.operation, FileOperation::Write | FileOperation::Edit) {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        let target = PinnedFile::open(self, OFlags::RDWR, self.operation == FileOperation::Write)?;
+        target.revalidate()?;
+        let previous = target.snapshot()?;
+        target.revalidate()?;
+        Ok(PreparedWrite { target, previous })
+    }
+}
+
+pub struct PreparedWrite<'a> {
+    target: PinnedFile<'a>,
+    previous: Option<Vec<u8>>,
+}
+
+impl PreparedWrite<'_> {
+    /// Private snapshot for the authorized edit. Filter and admit it before use.
+    pub fn edit_preimage(&self) -> Result<&[u8]> {
+        if self.target.call.operation != FileOperation::Edit {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        self.previous.as_deref().ok_or(GuardRefusal::NotFound)
+    }
+
+    pub fn apply(mut self, bytes: &[u8], journal: &mut impl EffectGate) -> Result<Effect> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(GuardRefusal::LimitExceeded);
+        }
+        let effect = Effect {
+            path: self.target.call.path().to_owned(),
+            operation: self.target.call.operation,
+            previous: self
+                .previous
+                .as_ref()
+                .map(|input| Sha256::digest(input).into()),
+            intended: Sha256::digest(bytes).into(),
+        };
+        self.target.revalidate()?;
+        if self.previous.as_deref() == Some(bytes) {
+            if self.target.snapshot()? != self.previous {
+                return Err(GuardRefusal::PathChanged);
+            }
+            self.target.revalidate()?;
+            return Ok(effect);
+        }
+        if !journal.commit_effect(&effect) {
+            return Err(GuardRefusal::EffectNotAuthorized);
+        }
+        self.target.revalidate()?;
+        if self.target.snapshot()? != self.previous {
+            return Err(GuardRefusal::PathChanged);
+        }
+        self.target.revalidate()?;
+
+        let created = self.target.file.is_none();
+        if created {
+            let name = self
+                .target
+                .call
+                .path
+                .parts()
+                .last()
+                .ok_or(GuardRefusal::PathEscape)?;
+            let file = File::from(
+                fs::openat(
+                    &self.target.parent,
+                    name,
+                    file_flags(OFlags::RDWR) | OFlags::CREATE | OFlags::EXCL,
+                    Mode::RUSR | Mode::WUSR,
+                )
+                .map_err(|error| {
+                    if error == Errno::EXIST {
+                        GuardRefusal::PathChanged
+                    } else {
+                        map_open(error)
+                    }
+                })?,
+            );
+            self.target.file = Some(file);
+        }
+        let file = self
+            .target
+            .file
+            .as_ref()
+            .ok_or(GuardRefusal::EffectUncertain)?;
+        self.target
+            .revalidate()
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        let mut writer = file;
+        writer
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        writer
+            .write_all(bytes)
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        file.set_len(bytes.len() as u64)
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        file.sync_all().map_err(|_| GuardRefusal::EffectUncertain)?;
+        if created {
+            self.target
+                .parent
+                .sync_all()
+                .map_err(|_| GuardRefusal::EffectUncertain)?;
+        }
+        self.target
+            .revalidate()
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        if snapshot(file).map_err(|_| GuardRefusal::EffectUncertain)? != bytes {
+            return Err(GuardRefusal::EffectUncertain);
+        }
+        self.target
+            .revalidate()
+            .map_err(|_| GuardRefusal::EffectUncertain)?;
+        if !journal.confirm_effect(&effect) {
+            return Err(GuardRefusal::EffectUncertain);
+        }
+        Ok(effect)
+    }
+}
