@@ -40,7 +40,7 @@ jobs:
       - name: Test the workspace
         run: cargo test --workspace --locked --target "$TARGET"
       - name: Verify the native binary with a synthetic provider
-        run: cargo test -p nuvo-cli --features engine-fixture --test native_engine --locked --target "$TARGET"
+        run: cargo test -p nuvo-cli --features engine-fixture --test native_engine --test run_surfaces --locked --target "$TARGET"
 
   dependency-policy:
     name: Dependency policy

@@ -848,13 +848,21 @@ dependencies = [
 name = "nuvo-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "nuvo-cortex",
  "nuvo-engine",
  "nuvo-guard",
  "nuvo-journal",
+ "nuvo-loop",
  "nuvo-provider",
+ "nuvo-receipt",
  "nuvo-secrets",
+ "rustix",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

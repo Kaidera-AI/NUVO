@@ -16,7 +16,7 @@ fn run(root: &Path, scenario: &str) -> Output {
     fs::write(root.join(READ_FIXTURE), READ_BYTES).unwrap();
     Command::new(env!("CARGO_BIN_EXE_nuvo"))
         .args(["__engine-fixture", scenario])
-        .arg(root)
+        .arg(root.canonicalize().unwrap())
         .env_clear()
         .output()
         .unwrap()

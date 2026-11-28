@@ -7,7 +7,7 @@ mod catalogue;
 mod http;
 mod wire;
 
-use reqwest::Url;
+pub use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
 

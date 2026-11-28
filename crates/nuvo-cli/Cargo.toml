@@ -14,18 +14,23 @@ name = "nuvo"
 path = "src/main.rs"
 
 [features]
-engine-fixture = [
-    "dep:nuvo-engine", "dep:nuvo-guard", "dep:nuvo-journal", "dep:nuvo-provider",
-    "dep:nuvo-secrets", "dep:serde_json",
-]
+engine-fixture = ["dep:base64", "dep:nuvo-cortex", "dep:nuvo-loop"]
 
 [dependencies]
-nuvo-engine = { path = "../nuvo-engine", optional = true }
-nuvo-guard = { path = "../nuvo-guard", optional = true }
-nuvo-journal = { path = "../nuvo-journal", optional = true }
-nuvo-provider = { path = "../nuvo-provider", optional = true }
-nuvo-secrets = { path = "../nuvo-secrets", optional = true }
-serde_json = { version = "1.0", optional = true }
+base64 = { version = "0.22", optional = true }
+nuvo-cortex = { path = "../nuvo-cortex", optional = true }
+nuvo-engine = { path = "../nuvo-engine" }
+nuvo-guard = { path = "../nuvo-guard" }
+nuvo-journal = { path = "../nuvo-journal" }
+nuvo-loop = { path = "../nuvo-loop", optional = true }
+nuvo-provider = { path = "../nuvo-provider" }
+nuvo-receipt = { path = "../nuvo-receipt" }
+nuvo-secrets = { path = "../nuvo-secrets" }
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+uuid = { version = "1.29", features = ["v7"] }
 
 [dev-dependencies]
 tempfile = "3.27"
@@ -33,4 +38,10 @@ tempfile = "3.27"
 [[test]]
 name = "native_engine"
 path = "tests/native_engine.rs"
+required-features = ["engine-fixture"]
+
+
+[[test]]
+name = "run_surfaces"
+path = "tests/run_surfaces.rs"
 required-features = ["engine-fixture"]

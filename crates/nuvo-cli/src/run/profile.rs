@@ -1,0 +1,269 @@
+// Copyright 2026 Kaidera AI
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    fs::File,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+};
+
+use nuvo_guard::{Rule, WorkspaceGuard};
+use nuvo_journal::parse_unique;
+use nuvo_provider::{Catalogue, CredentialResolver, HttpTransport, ProviderClient, Url};
+use nuvo_secrets::ExclusionFilter;
+use rustix::{
+    fs::{self, Mode, OFlags},
+    io::Errno,
+    process::geteuid,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{RunError, Selection, standalone};
+
+const MAX_CONFIG: u64 = 256 * 1024;
+const MAX_CREDENTIAL: u64 = 4096;
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    schema_version: u8,
+    workspace: PathBuf,
+    journal_root: PathBuf,
+    provider_catalogue: Value,
+    slot: String,
+    requested_model: String,
+    #[serde(default)]
+    read: Vec<ScopeRule>,
+    #[serde(default)]
+    write: Vec<ScopeRule>,
+    #[serde(default)]
+    protected: Vec<ScopeRule>,
+    credential_file: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopeRule {
+    File(String),
+    Tree(String),
+}
+
+impl ScopeRule {
+    fn rule(&self) -> Rule<'_> {
+        match self {
+            Self::File(name) => Rule::File(name),
+            Self::Tree(name) => Rule::Tree(name),
+        }
+    }
+}
+
+pub(super) fn run(config_path: &Path, task: &Path) -> Result<u8, RunError> {
+    let bytes = read_private(config_path, MAX_CONFIG)?;
+    let profile: Profile = serde_json::from_value(parse_unique(&bytes).ok_or(RunError::Config)?)
+        .map_err(|_| RunError::Config)?;
+    if profile.schema_version != 1 || profile.workspace == profile.journal_root {
+        return Err(RunError::Config);
+    }
+    open_absolute(&profile.workspace, true, false)?;
+    private_journal(&profile.journal_root)?;
+    let catalogue_bytes =
+        serde_json::to_vec(&profile.provider_catalogue).map_err(|_| RunError::Config)?;
+    let catalogue = Catalogue::from_json(&catalogue_bytes).map_err(|_| RunError::Config)?;
+    let (destination, wire, provider_label) =
+        catalogue.binding(&profile.slot).ok_or(RunError::Config)?;
+
+    let credential = profile
+        .credential_file
+        .as_deref()
+        .map(load_credential)
+        .transpose()?;
+    let filter = ExclusionFilter::new(credential.as_deref()).map_err(|_| RunError::Config)?;
+    let reference = credential.as_ref().map(|_| "admitted-provider-file");
+    let resolver = BoundCredential {
+        reference,
+        slot: &profile.slot,
+        destination,
+        value: credential.as_deref(),
+    };
+    let transport = HttpTransport::new().map_err(|_| RunError::Config)?;
+    let bound = ProviderClient::bind(
+        &catalogue,
+        &profile.slot,
+        &profile.requested_model,
+        reference,
+        transport,
+        resolver,
+    )
+    .map_err(|_| RunError::Config)?;
+
+    let read = profile.read.iter().map(ScopeRule::rule).collect::<Vec<_>>();
+    let write = profile
+        .write
+        .iter()
+        .map(ScopeRule::rule)
+        .collect::<Vec<_>>();
+    let mut protected = profile
+        .protected
+        .iter()
+        .map(ScopeRule::rule)
+        .collect::<Vec<_>>();
+    protect(
+        &mut protected,
+        &profile.workspace,
+        &profile.journal_root,
+        true,
+    )?;
+    protect(&mut protected, &profile.workspace, config_path, false)?;
+    if let Some(token_path) = &profile.credential_file {
+        protect(&mut protected, &profile.workspace, token_path, false)?;
+    }
+    let guard = WorkspaceGuard::open(&profile.workspace, &read, &write, &protected)
+        .map_err(|_| RunError::Authority)?;
+    standalone(
+        bound,
+        guard,
+        &profile.journal_root,
+        task,
+        filter,
+        Selection {
+            wire,
+            provider: provider_label,
+            model: &profile.requested_model,
+            profile: Some(Sha256::digest(&bytes).into()),
+        },
+    )
+}
+
+fn protect<'a>(
+    rules: &mut Vec<Rule<'a>>,
+    workspace: &Path,
+    absolute: &'a Path,
+    tree: bool,
+) -> Result<(), RunError> {
+    if let Ok(relative) = absolute.strip_prefix(workspace) {
+        let name = relative
+            .to_str()
+            .filter(|name| !name.is_empty())
+            .ok_or(RunError::Config)?;
+        rules.push(if tree {
+            Rule::Tree(name)
+        } else {
+            Rule::File(name)
+        });
+    }
+    Ok(())
+}
+
+struct BoundCredential<'a> {
+    reference: Option<&'a str>,
+    slot: &'a str,
+    destination: &'a Url,
+    value: Option<&'a str>,
+}
+
+impl CredentialResolver for BoundCredential<'_> {
+    fn resolve(&mut self, reference: &str, slot: &str, destination: &Url) -> Option<String> {
+        if self.reference != Some(reference) || self.slot != slot || self.destination != destination
+        {
+            return None;
+        }
+        self.value.map(str::to_owned)
+    }
+}
+
+fn load_credential(path: &Path) -> Result<String, RunError> {
+    // Credential custody uses a dedicated reference file.
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_none_or(|name| name == ".env" || name.starts_with(".env."))
+    {
+        return Err(RunError::Config);
+    }
+    let bytes = read_private(path, MAX_CREDENTIAL)?;
+    let value = std::str::from_utf8(&bytes)
+        .map_err(|_| RunError::Config)?
+        .trim_end_matches(['\r', '\n']);
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(RunError::Config);
+    }
+    Ok(value.to_owned())
+}
+
+fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>, RunError> {
+    let file = open_absolute(path, false, false)?;
+    let meta = file.metadata().map_err(|_| RunError::Config)?;
+    if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7177 != 0 || meta.nlink() != 1 {
+        return Err(RunError::Config);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| RunError::Config)?;
+    if bytes.len() as u64 > limit {
+        return Err(RunError::Config);
+    }
+    Ok(bytes)
+}
+
+fn private_journal(path: &Path) -> Result<(), RunError> {
+    let directory = open_absolute(path, true, true)?;
+    let meta = directory.metadata().map_err(|_| RunError::Config)?;
+    if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7077 != 0 {
+        return Err(RunError::Config);
+    }
+    Ok(())
+}
+
+fn open_absolute(path: &Path, directory: bool, create_final: bool) -> Result<File, RunError> {
+    let mut parts = path.components().peekable();
+    if parts.next() != Some(Component::RootDir) || parts.peek().is_none() {
+        return Err(RunError::Config);
+    }
+    let mut current =
+        File::from(fs::open("/", DIR_FLAGS, Mode::empty()).map_err(|_| RunError::Config)?);
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(RunError::Config);
+        };
+        let last = parts.peek().is_none();
+        let want_directory = directory || !last;
+        let flags = if want_directory {
+            DIR_FLAGS
+        } else {
+            FILE_FLAGS
+        };
+        if last && create_final {
+            match fs::mkdirat(
+                &current,
+                Path::new(name),
+                Mode::RUSR | Mode::WUSR | Mode::XUSR,
+            ) {
+                Ok(()) => current.sync_all().map_err(|_| RunError::Config)?,
+                Err(Errno::EXIST) => {}
+                Err(_) => return Err(RunError::Config),
+            }
+        }
+        current = File::from(
+            fs::openat(&current, Path::new(name), flags, Mode::empty())
+                .map_err(|_| RunError::Config)?,
+        );
+    }
+    let meta = current.metadata().map_err(|_| RunError::Config)?;
+    if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+        return Err(RunError::Config);
+    }
+    Ok(current)
+}

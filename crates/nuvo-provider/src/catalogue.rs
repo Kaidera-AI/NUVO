@@ -62,6 +62,12 @@ impl Catalogue {
         Ok(Self { slots })
     }
 
+    /// The verified destination, wire and label for a configured slot.
+    pub fn binding(&self, name: &str) -> Option<(&Url, WireFormat, &str)> {
+        let slot = self.slot(name)?;
+        Some((&slot.destination, slot.wire, &slot.provider))
+    }
+
     pub(crate) fn slot(&self, name: &str) -> Option<&Slot> {
         self.slots.iter().find(|slot| slot.id == name)
     }
