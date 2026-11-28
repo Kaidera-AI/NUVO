@@ -881,9 +881,11 @@ dependencies = [
  "nuvo-provider",
  "nuvo-receipt",
  "nuvo-secrets",
+ "nuvo-skills",
  "nuvo-tools",
  "serde_json",
  "sha2",
+ "tempfile",
  "time",
  "uuid",
 ]
@@ -951,6 +953,12 @@ dependencies = [
 [[package]]
 name = "nuvo-skills"
 version = "0.1.0"
+dependencies = [
+ "nuvo-guard",
+ "nuvo-journal",
+ "nuvo-secrets",
+ "sha2",
+]
 
 [[package]]
 name = "nuvo-tools"

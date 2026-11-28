@@ -23,6 +23,10 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> Gateway<P> {
         Self { provider, guard }
     }
 
+    pub fn guard(&self) -> &WorkspaceGuard {
+        &self.guard
+    }
+
     pub fn model(
         &mut self,
         writer: &Writer,

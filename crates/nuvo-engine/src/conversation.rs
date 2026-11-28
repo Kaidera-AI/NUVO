@@ -25,10 +25,15 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub fn new(wire: WireFormat, task: &str) -> Self {
+    pub fn new(wire: WireFormat, task: &str, skill: Option<String>) -> Self {
+        let mut messages = Vec::new();
+        if let Some(body) = skill {
+            messages.push(json!({"role":"user","content":body}));
+        }
+        messages.push(json!({"role":"user","content":task}));
         Self {
             wire,
-            messages: vec![json!({"role":"user","content":task})],
+            messages,
             pending: Vec::new(),
             seen_ids: BTreeSet::new(),
         }

@@ -31,6 +31,7 @@ enum Mode {
 struct Args {
     mode: Mode,
     config: Option<PathBuf>,
+    skill: Option<String>,
     #[cfg(feature = "engine-fixture")]
     fixture: Option<PathBuf>,
     #[cfg(feature = "engine-fixture")]
@@ -71,6 +72,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> ExitCode {
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, RunError> {
     let (mut config, mut task, mut row, mut once) = (None, None, None, false);
+    let mut skill = None;
     #[cfg(feature = "engine-fixture")]
     let (mut fixture, mut cut) = (None, false);
     while let Some(flag) = args.next() {
@@ -80,6 +82,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, RunError> {
             }
             Some("--task") if task.is_none() => {
                 task = Some(PathBuf::from(args.next().ok_or(RunError::Usage)?))
+            }
+            Some("--skill") if skill.is_none() => {
+                skill = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or(RunError::Usage)?,
+                );
             }
             Some("--row") if row.is_none() => {
                 let raw = args
@@ -108,14 +117,18 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, RunError> {
         (None, None, false) => Mode::Queue,
         _ => return Err(RunError::Usage),
     };
+    if skill.is_some() && !matches!(mode, Mode::Standalone(_)) {
+        return Err(RunError::Usage);
+    }
     #[cfg(feature = "engine-fixture")]
-    if fixture.is_some() && config.is_some()
+    if fixture.is_some() && (config.is_some() || skill.is_some())
         || cut && (fixture.is_none() || !matches!(mode, Mode::Exact(_)))
     {
         return Err(RunError::Usage);
     }
     Ok(Args {
         mode,
+        skill,
         config: config.or_else(|| env::var_os("NUVO_RUN_CONFIG").map(PathBuf::from)),
         #[cfg(feature = "engine-fixture")]
         fixture,
@@ -130,9 +143,11 @@ fn execute(args: Args) -> Result<u8, RunError> {
         return fixture::execute(&root, args.mode, args.cut);
     }
     match args.mode {
-        Mode::Standalone(task) => {
-            profile::run(args.config.as_deref().ok_or(RunError::Config)?, &task)
-        }
+        Mode::Standalone(task) => profile::run(
+            args.config.as_deref().ok_or(RunError::Config)?,
+            &task,
+            args.skill.as_deref(),
+        ),
         Mode::Queue => Err(RunError::Contract),
         Mode::Exact(row) => {
             // Validation is complete before a future admitted Cortex backend
@@ -148,6 +163,7 @@ struct Selection<'a> {
     provider: &'a str,
     model: &'a str,
     profile: Option<[u8; 32]>,
+    skill: Option<(Option<&'a str>, &'a str)>,
 }
 
 fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
@@ -175,20 +191,21 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
         filter,
     )
     .map_err(|_| RunError::Authority)?;
-    let result = NativeEngine::new(provider, guard)
-        .run(
-            &mut writer,
-            RunInput {
-                task_id: "task-1",
-                task: &text,
-                turn_id: "turn-1",
-                wire: selection.wire,
-                provider: selection.provider,
-                requested_model: selection.model,
-                profile_sha256: selection.profile,
-            },
-        )
-        .map_err(|_| RunError::Execution)?;
+    let mut engine = NativeEngine::new(provider, guard);
+    let input = RunInput {
+        task_id: "task-1",
+        task: &text,
+        turn_id: "turn-1",
+        wire: selection.wire,
+        provider: selection.provider,
+        requested_model: selection.model,
+        profile_sha256: selection.profile,
+    };
+    let result = match selection.skill {
+        Some((root, slug)) => engine.run_with_skill(&mut writer, input, root, slug),
+        None => engine.run(&mut writer, input),
+    }
+    .map_err(|_| RunError::Execution)?;
     match result {
         RunOutcome::Completed(receipt) => {
             output(&receipt, false)?;

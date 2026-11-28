@@ -1,16 +1,18 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 use nuvo_guard::WorkspaceGuard;
 use nuvo_journal::{JournalError, Writer};
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
 use nuvo_receipt::{ReceiptError, SealedReceipt, finish};
 use nuvo_secrets::Sink;
+use nuvo_skills::LoadedSkill;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
 
 use crate::{
     conversation::Conversation,
@@ -75,18 +77,100 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: RunInput<'_>,
     ) -> Result<RunOutcome, EngineError> {
+        self.run_task(writer, input, None)
+    }
+
+    /// The admission must supply the trusted root and the task's named slug.
+    /// The engine will refuse an absent root when a skill is requested.
+    pub fn run_with_skill(
+        &mut self,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        trusted_root: Option<&str>,
+        slug: &str,
+    ) -> Result<RunOutcome, EngineError> {
+        self.run_task(writer, input, Some((trusted_root, slug)))
+    }
+
+    fn run_task(
+        &mut self,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        skill: Option<(Option<&str>, &str)>,
+    ) -> Result<RunOutcome, EngineError> {
         let run_started = Instant::now();
         prepare(writer, &input)?;
-        let mut conversation = Conversation::new(input.wire, input.task);
+        let (pin, body) = if let Some((root, slug)) = skill {
+            match nuvo_skills::load(self.gateway.guard(), root, slug, writer.filter()) {
+                Ok(LoadedSkill { sha256, body }) => {
+                    record(
+                        writer,
+                        "input_recorded",
+                        json!({"kind":"skill","input_id":Uuid::now_v7().to_string(),"sha256":sha256}),
+                    )?;
+                    record(
+                        writer,
+                        "skill_loaded",
+                        json!({"task_id":input.task_id,"slug":slug,"sha256":sha256}),
+                    )?;
+                    (Some((slug, sha256)), Some(body))
+                }
+                Err(refusal) => {
+                    return failed(
+                        writer,
+                        input.turn_id,
+                        refusal.contract_code(),
+                        "skill",
+                        run_started,
+                    );
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        let outcome = {
+            let mut conversation = Conversation::new(input.wire, input.task, body);
+            self.drive(writer, &input, &mut conversation)
+        };
+        if let Some((slug, sha256)) = pin {
+            let reason = match &outcome {
+                Ok(TurnResult::Completed) => "task_completed",
+                Ok(TurnResult::Failed(_, _)) => "task_failed",
+                Ok(TurnResult::Parked(_, _)) | Err(_) => "interrupted",
+            };
+            record_skill_drop(writer, input.task_id, slug, &sha256, reason)?;
+        }
+
+        match outcome? {
+            TurnResult::Completed => Ok(RunOutcome::Completed(finish(
+                writer,
+                &utc_now()?,
+                "completed",
+                elapsed_ms(run_started),
+            )?)),
+            TurnResult::Failed(code, stage) => {
+                failed(writer, input.turn_id, code, stage, run_started)
+            }
+            TurnResult::Parked(code, stage) => park(writer, input.turn_id, code, stage),
+        }
+    }
+
+    fn drive(
+        &mut self,
+        writer: &mut Writer,
+        input: &RunInput<'_>,
+        conversation: &mut Conversation,
+    ) -> Result<TurnResult, EngineError> {
         let mut call_no = 0;
         for index in 1..=MAX_MODEL_CALLS {
             let model_call_id = format!("model-{index}");
             let req = conversation.request();
             let call_started = Instant::now();
-            let response = match self.gateway.model(writer, &input, &req) {
+            let response = match self.gateway.model(writer, input, &req) {
                 Ok(response) => response,
                 Err(JournalError::Filter(_)) => {
-                    return park(writer, input.turn_id, "provider_protocol", "provider");
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -101,7 +185,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                         elapsed,
                         "provider_protocol",
                     )?;
-                    return park(writer, input.turn_id, "provider_protocol", "provider");
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
                 }
                 Err(error) => {
                     fail_model(
@@ -111,13 +195,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                         elapsed,
                         error.contract_code(),
                     )?;
-                    return failed(
-                        writer,
-                        input.turn_id,
-                        error.contract_code(),
-                        "provider",
-                        run_started,
-                    );
+                    return Ok(TurnResult::Failed(error.contract_code(), "provider"));
                 }
             };
 
@@ -129,7 +207,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                     elapsed,
                     "provider_protocol",
                 )?;
-                return park(writer, input.turn_id, "provider_protocol", "provider");
+                return Ok(TurnResult::Parked("provider_protocol", "provider"));
             }
             let Some(served) = response.receipt_model() else {
                 fail_model(
@@ -139,7 +217,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                     elapsed,
                     "provider_protocol",
                 )?;
-                return park(writer, input.turn_id, "provider_protocol", "provider");
+                return Ok(TurnResult::Parked("provider_protocol", "provider"));
             };
             let data = json!({
                 "turn_id":input.turn_id, "model_call_id":model_call_id,"outcome":"completed",
@@ -157,7 +235,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                         elapsed,
                         "provider_protocol",
                     )?;
-                    return park(writer, input.turn_id, "provider_protocol", "provider");
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -167,19 +245,14 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 .check_value(Sink::Journal, &response.output)
                 .is_err()
             {
-                return park(writer, input.turn_id, "provider_protocol", "provider");
+                return Ok(TurnResult::Parked("provider_protocol", "provider"));
             }
             let calls = match conversation.observe(response.output) {
                 Ok(calls) => calls,
-                Err(code) => return failed(writer, input.turn_id, code, "tool", run_started),
+                Err(code) => return Ok(TurnResult::Failed(code, "tool")),
             };
             if calls.is_empty() {
-                return Ok(RunOutcome::Completed(finish(
-                    writer,
-                    &utc_now()?,
-                    "completed",
-                    elapsed_ms(run_started),
-                )?));
+                return Ok(TurnResult::Completed);
             }
 
             for call in calls {
@@ -189,13 +262,13 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                     .tool(writer, input.turn_id, call_no, &utc_now()?, call)?
                 {
                     ToolStep::Uncertain => {
-                        return park(writer, input.turn_id, "effect_uncertain", "tool");
+                        return Ok(TurnResult::Parked("effect_uncertain", "tool"));
                     }
                     ToolStep::Reply { id, value, refused } => {
                         let bytes = match writer.filter().encode(Sink::Journal, &value) {
                             Ok(output) => output,
                             Err(_) => {
-                                return park(writer, input.turn_id, "input_unavailable", "tool");
+                                return Ok(TurnResult::Parked("input_unavailable", "tool"));
                             }
                         };
                         let text =
@@ -205,14 +278,14 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 }
             }
         }
-        failed(
-            writer,
-            input.turn_id,
-            "provider_unavailable",
-            "provider",
-            run_started,
-        )
+        Ok(TurnResult::Failed("provider_unavailable", "provider"))
     }
+}
+
+enum TurnResult {
+    Completed,
+    Failed(&'static str, &'static str),
+    Parked(&'static str, &'static str),
 }
 
 fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError> {
@@ -220,11 +293,15 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
     if writer.events().iter().any(|record| {
         matches!(
             record["event"].as_str(),
-            Some("turn_started" | "run_terminal" | "returned" | "receipt_sealed")
+            Some("run_terminal" | "returned" | "receipt_sealed")
         )
     }) {
         return Err(EngineError::ExistingRun);
     }
+    let existing_turn = writer
+        .events()
+        .iter()
+        .any(|event| event["event"] == "turn_started");
     if input.task.trim().is_empty()
         || input.task.len() > MAX_TASK_BYTES
         || writer
@@ -237,17 +314,18 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
     let mode = writer.identity()["mode"]
         .as_str()
         .ok_or(EngineError::Authority)?;
-    if writer
-        .events()
-        .iter()
-        .rev()
-        .find(|event| event["event"] == "run_status_changed")
-        .is_some_and(|event| {
-            matches!(
-                event["data"]["phase"].as_str(),
-                Some("held" | "paused" | "reconciling")
-            )
-        })
+    if !existing_turn
+        && writer
+            .events()
+            .iter()
+            .rev()
+            .find(|event| event["event"] == "run_status_changed")
+            .is_some_and(|event| {
+                matches!(
+                    event["data"]["phase"].as_str(),
+                    Some("held" | "paused" | "reconciling")
+                )
+            })
     {
         return Err(EngineError::Authority);
     }
@@ -281,7 +359,7 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
                 return Err(EngineError::Authority);
             }
         }
-    } else if mode == "standalone" {
+    } else if mode == "standalone" && !existing_turn {
         let mut data = json!({"source":"operator"});
         if let Some(profile) = profile {
             data["profile_sha256"] = json!(profile);
@@ -291,6 +369,10 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
         return Err(EngineError::Authority);
     }
 
+    reconcile_skill_drops(writer)?;
+    if existing_turn {
+        return Err(EngineError::ExistingRun);
+    }
     let sha = gateway::hex(Sha256::digest(input.task.as_bytes()).into());
     let mut facts = writer.events().iter().filter(|event| {
         event["event"] == "input_recorded" && event["data"]["input_id"] == input.task_id
@@ -316,6 +398,51 @@ fn prepare(writer: &mut Writer, input: &RunInput<'_>) -> Result<(), EngineError>
         }),
     )?;
     Ok(())
+}
+
+fn reconcile_skill_drops(writer: &mut Writer) -> Result<(), EngineError> {
+    let mut active = BTreeSet::new();
+    for event in writer.events().iter().filter(|event| {
+        matches!(
+            event["event"].as_str(),
+            Some("skill_loaded" | "skill_dropped")
+        )
+    }) {
+        let data = &event["data"];
+        let field = |key: &str| {
+            data[key]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(EngineError::Authority)
+        };
+        let key = (field("task_id")?, field("slug")?, field("sha256")?);
+        let valid = if event["event"] == "skill_loaded" {
+            active.insert(key)
+        } else {
+            active.remove(&key)
+        };
+        if !valid {
+            return Err(EngineError::Authority);
+        }
+    }
+    for (task, slug, sha) in active {
+        record_skill_drop(writer, &task, &slug, &sha, "reconciled_on_restart")?;
+    }
+    Ok(())
+}
+
+fn record_skill_drop(
+    writer: &mut Writer,
+    task: &str,
+    slug: &str,
+    sha: &str,
+    reason: &str,
+) -> Result<(), EngineError> {
+    record(
+        writer,
+        "skill_dropped",
+        json!({"task_id":task,"slug":slug,"sha256":sha,"reason":reason}),
+    )
 }
 
 fn fail_model(

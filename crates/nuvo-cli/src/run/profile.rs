@@ -51,6 +51,7 @@ struct Profile {
     #[serde(default)]
     protected: Vec<ScopeRule>,
     credential_file: Option<PathBuf>,
+    skills_root: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +70,7 @@ impl ScopeRule {
     }
 }
 
-pub(super) fn run(config_path: &Path, task: &Path) -> Result<u8, RunError> {
+pub(super) fn run(config_path: &Path, task: &Path, skill: Option<&str>) -> Result<u8, RunError> {
     let bytes = read_private(config_path, MAX_CONFIG)?;
     let profile: Profile = serde_json::from_value(parse_unique(&bytes).ok_or(RunError::Config)?)
         .map_err(|_| RunError::Config)?;
@@ -142,6 +143,7 @@ pub(super) fn run(config_path: &Path, task: &Path) -> Result<u8, RunError> {
             provider: provider_label,
             model: &profile.requested_model,
             profile: Some(Sha256::digest(&bytes).into()),
+            skill: skill.map(|slug| (profile.skills_root.as_deref(), slug)),
         },
     )
 }

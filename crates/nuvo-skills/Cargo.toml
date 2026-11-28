@@ -8,3 +8,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+nuvo-guard = { path = "../nuvo-guard" }
+nuvo-journal = { path = "../nuvo-journal" }
+nuvo-secrets = { path = "../nuvo-secrets" }
+sha2 = "0.10"

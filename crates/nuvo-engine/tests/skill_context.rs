@@ -1,0 +1,401 @@
+// Copyright 2026 Kaidera AI
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{cell::RefCell, fs, os::unix::fs::symlink, path::Path, rc::Rc};
+
+use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, utc_now};
+use nuvo_guard::{GuardRefusal, Rule, WorkspaceGuard};
+use nuvo_journal::Writer;
+use nuvo_provider::{ModelRequest, ModelResponse, Provider, Refusal, Usage, WireFormat};
+use nuvo_secrets::ExclusionFilter;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const SKILL: &str = "Synthetic skill text for a guarded context.";
+const SLUG: &str = "fixture-skill";
+const CREDENTIAL: &str = "fixture-private-skill-value";
+const IDENTITY: &str = "01890abc-def0-7123-8abc-1234567890a9";
+
+struct Stub {
+    calls: Rc<RefCell<Vec<Value>>>,
+    fail: bool,
+}
+
+impl Provider for Stub {
+    type Response = ModelResponse;
+    type Error = Refusal;
+
+    fn respond(&mut self, request: ModelRequest<'_>) -> Result<Self::Response, Self::Error> {
+        self.calls
+            .borrow_mut()
+            .push(serde_json::from_slice(request.input).unwrap());
+        if self.fail {
+            return Err(Refusal::Unavailable);
+        }
+        Ok(ModelResponse {
+            wire: request.wire,
+            provider: "fixture".into(),
+            served_model: "served".into(),
+            output: json!([{"type":"message","content":[{"type":"output_text","text":"Done."}]}]),
+            usage: Usage {
+                input_tokens: 4,
+                output_tokens: 2,
+            },
+        })
+    }
+}
+
+fn input() -> RunInput<'static> {
+    RunInput {
+        task_id: "task-1",
+        task: "Complete the synthetic fixture.",
+        turn_id: "turn-1",
+        wire: WireFormat::OpenAiResponses,
+        provider: "fixture",
+        requested_model: "requested",
+        profile_sha256: None,
+    }
+}
+
+struct Fixture {
+    _workspace: tempfile::TempDir,
+    journal: tempfile::TempDir,
+    root: std::path::PathBuf,
+    calls: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let journal = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        Self {
+            _workspace: workspace,
+            journal,
+            root,
+            calls: Rc::default(),
+        }
+    }
+
+    fn writer(&self) -> Writer {
+        Writer::acquire(
+            &self.journal.path().canonicalize().unwrap(),
+            json!({"mode":"standalone","run_id":IDENTITY}),
+            &utc_now().unwrap(),
+            ExclusionFilter::new([CREDENTIAL]).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn engine(&self, read: &[Rule<'_>], protected: &[Rule<'_>], fail: bool) -> NativeEngine<Stub> {
+        let guard = WorkspaceGuard::open(&self.root, read, &[], protected).unwrap();
+        NativeEngine::new(
+            Stub {
+                calls: self.calls.clone(),
+                fail,
+            },
+            guard,
+        )
+    }
+
+    fn write_skill(&self, root: &str, body: &str) {
+        let directory = self.root.join(root).join(SLUG);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("SKILL.md"), body).unwrap();
+    }
+
+    fn write_lock(&self, root: &str, hash: &str) {
+        let root = self.root.join(root);
+        fs::create_dir_all(&root).unwrap();
+        let lock = json!({"version":2,"skills":{(SLUG):{"computedHash":hash}}});
+        fs::write(root.join("skills-lock.json"), lock.to_string()).unwrap();
+    }
+}
+
+fn events(writer: &Writer, kind: &str) -> Vec<Value> {
+    writer
+        .events()
+        .iter()
+        .filter(|event| event["event"] == kind)
+        .cloned()
+        .collect()
+}
+
+fn hash(body: &str) -> String {
+    format!("{:x}", Sha256::digest(body.as_bytes()))
+}
+
+fn refuse(
+    fixture: &Fixture,
+    engine: &mut NativeEngine<Stub>,
+    root: Option<&str>,
+    slug: &str,
+    expected: &str,
+) {
+    let mut writer = fixture.writer();
+    let outcome = engine
+        .run_with_skill(&mut writer, input(), root, slug)
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::Failed(_)));
+    assert!(fixture.calls.borrow().is_empty());
+    assert!(events(&writer, "skill_loaded").is_empty());
+    assert!(events(&writer, "skill_dropped").is_empty());
+    let refused = events(&writer, "refused");
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["data"]["code"], expected);
+    assert_eq!(refused[0]["data"]["stage"], "skill");
+}
+
+#[test]
+fn unnamed_task_runs_with_no_skills_scope_or_lock() {
+    let f = Fixture::new();
+    let mut writer = f.writer();
+    let outcome = f.engine(&[], &[], false).run(&mut writer, input()).unwrap();
+    let RunOutcome::Completed(receipt) = outcome else {
+        panic!("expected a completed task");
+    };
+    let document: Value = serde_json::from_slice(&receipt.canonical_json).unwrap();
+    assert_eq!(document["skills_loaded"], json!([]));
+    assert_eq!(f.calls.borrow().len(), 1);
+    assert!(events(&writer, "skill_loaded").is_empty());
+    assert!(events(&writer, "skill_dropped").is_empty());
+}
+
+#[test]
+fn named_skill_is_supplied_and_receipt_binds_its_load_and_drop() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let mut writer = f.writer();
+    let outcome = f
+        .engine(&[Rule::Tree("skills")], &[], false)
+        .run_with_skill(&mut writer, input(), Some("skills"), SLUG)
+        .unwrap();
+    let RunOutcome::Completed(receipt) = outcome else {
+        panic!("expected a completed task");
+    };
+    assert_eq!(f.calls.borrow()[0]["input"][0]["content"], SKILL);
+    assert_eq!(f.calls.borrow()[0]["input"][1]["content"], input().task);
+    let loaded = events(&writer, "skill_loaded");
+    let dropped = events(&writer, "skill_dropped");
+    let inputs = events(&writer, "input_recorded");
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1]["data"]["kind"], "skill");
+    assert_eq!(inputs[1]["data"]["sha256"], hash(SKILL));
+    assert!(inputs[1]["seq"].as_u64() < loaded[0]["seq"].as_u64());
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0]["data"]["reason"], "task_completed");
+    assert!(loaded[0]["seq"].as_u64() < events(&writer, "model_settled")[0]["seq"].as_u64());
+    assert!(dropped[0]["seq"].as_u64() < events(&writer, "run_terminal")[0]["seq"].as_u64());
+    let document: Value = serde_json::from_slice(&receipt.canonical_json).unwrap();
+    assert_eq!(
+        document["skills_loaded"],
+        json!([{
+            "task_id":"task-1","slug":SLUG,"sha256":hash(SKILL),
+            "loaded_seq":loaded[0]["seq"],"dropped_seq":dropped[0]["seq"],
+        }])
+    );
+    assert!(
+        !String::from_utf8(receipt.canonical_json)
+            .unwrap()
+            .contains(SKILL)
+    );
+    assert!(
+        !serde_json::to_string(writer.events())
+            .unwrap()
+            .contains(SKILL)
+    );
+}
+
+#[test]
+fn invalid_or_missing_pin_is_refused_before_provider_use() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash("different bytes"));
+    let mut engine = f.engine(&[Rule::Tree("skills")], &[], false);
+    refuse(&f, &mut engine, Some("skills"), SLUG, "skill_pin_mismatch");
+
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    fs::write(
+        f.root.join("skills/skills-lock.json"),
+        br#"{"version":2,"skills":{}}"#,
+    )
+    .unwrap();
+    let mut engine = f.engine(&[Rule::Tree("skills")], &[], false);
+    refuse(&f, &mut engine, Some("skills"), SLUG, "skill_pin_missing");
+}
+
+#[test]
+fn a_path_slug_or_parent_component_is_refused() {
+    for slug in [
+        "fixture-skill/SKILL.md",
+        "../fixture-skill",
+        "..",
+        "fixture--skill",
+    ] {
+        let f = Fixture::new();
+        let mut engine = f.engine(&[Rule::Tree(".")], &[], false);
+        refuse(&f, &mut engine, Some("skills"), slug, "skill_invalid_slug");
+    }
+
+    let f = Fixture::new();
+    let mut engine = f.engine(&[Rule::Tree(".")], &[], false);
+    refuse(
+        &f,
+        &mut engine,
+        Some("skills/../elsewhere"),
+        SLUG,
+        "skill_path_denied",
+    );
+}
+
+#[test]
+fn symlink_in_the_lock_root_or_body_is_refused() {
+    for relative in [
+        "skills",
+        "skills/skills-lock.json",
+        "skills/fixture-skill",
+        "skills/fixture-skill/SKILL.md",
+    ] {
+        let f = Fixture::new();
+        f.write_skill("outside", SKILL);
+        f.write_lock("outside", &hash(SKILL));
+        if relative != "skills" {
+            f.write_skill("skills", SKILL);
+            f.write_lock("skills", &hash(SKILL));
+        }
+        let link = f.root.join(relative);
+        if link.is_dir() {
+            fs::remove_dir_all(&link).unwrap();
+        } else if link.is_file() {
+            fs::remove_file(&link).unwrap();
+        }
+        let outside = f
+            .root
+            .join(Path::new(relative).strip_prefix("skills").unwrap());
+        let real = f
+            .root
+            .join("outside")
+            .join(outside.strip_prefix(&f.root).unwrap());
+        symlink(real, link).unwrap();
+        let mut engine = f.engine(&[Rule::Tree("skills")], &[], false);
+        refuse(&f, &mut engine, Some("skills"), SLUG, "skill_path_denied");
+    }
+}
+
+#[test]
+fn approved_root_keeps_read_scope_and_the_deny_floor() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let mut engine = f.engine(&[Rule::File("skills/skills-lock.json")], &[], false);
+    refuse(&f, &mut engine, Some("skills"), SLUG, "skill_path_denied");
+
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let mut engine = f.engine(
+        &[Rule::Tree("skills")],
+        &[Rule::File("skills/fixture-skill/SKILL.md")],
+        false,
+    );
+    refuse(&f, &mut engine, Some("skills"), SLUG, "skill_path_denied");
+
+    let f = Fixture::new();
+    let mut engine = f.engine(&[Rule::Tree(".")], &[], false);
+    refuse(&f, &mut engine, Some(".env"), SLUG, "skill_path_denied");
+}
+
+#[test]
+fn excluded_content_never_reaches_provider_and_failure_drops_valid_context() {
+    let f = Fixture::new();
+    f.write_skill("skills", CREDENTIAL);
+    f.write_lock("skills", &hash(CREDENTIAL));
+    let mut engine = f.engine(&[Rule::Tree("skills")], &[], false);
+    refuse(&f, &mut engine, Some("skills"), SLUG, "skill_load_failed");
+
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let mut writer = f.writer();
+    let outcome = f
+        .engine(&[Rule::Tree("skills")], &[], true)
+        .run_with_skill(&mut writer, input(), Some("skills"), SLUG)
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::Failed(_)));
+    assert_eq!(
+        events(&writer, "skill_dropped")[0]["data"]["reason"],
+        "task_failed"
+    );
+}
+
+#[test]
+fn restart_records_lost_context_once_without_resuming_the_model_turn() {
+    let f = Fixture::new();
+    let mut writer = f.writer();
+    let now = utc_now().unwrap();
+    for (event, data) in [
+        ("accepted", json!({"source":"operator"})),
+        (
+            "turn_started",
+            json!({
+                "turn_id":"turn-1","turn_index":1,
+                "chosen_model":{"wire":"openai-responses","provider":"fixture","model":"requested"}
+            }),
+        ),
+        (
+            "skill_loaded",
+            json!({"task_id":"task-1","slug":SLUG,"sha256":hash(SKILL)}),
+        ),
+    ] {
+        writer.append_fact("nuvo", event, &now, data).unwrap();
+    }
+    drop(writer);
+
+    let mut writer = f.writer();
+    let mut engine = f.engine(&[], &[], false);
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.run(&mut writer, input()),
+            Err(EngineError::ExistingRun)
+        ));
+    }
+    let dropped = events(&writer, "skill_dropped");
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0]["data"]["reason"], "reconciled_on_restart");
+    assert!(f.calls.borrow().is_empty());
+}
+
+#[test]
+fn pinned_source_refuses_a_replacement_root_and_writable_pins() {
+    let f = Fixture::new();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    let guard = WorkspaceGuard::open(&f.root, &[Rule::Tree("skills")], &[], &[]).unwrap();
+    let root = guard.pin_read_root("skills").unwrap();
+    root.snapshot("skills-lock.json").unwrap();
+    fs::rename(f.root.join("skills"), f.root.join("original")).unwrap();
+    f.write_skill("skills", SKILL);
+    f.write_lock("skills", &hash(SKILL));
+    assert_eq!(
+        root.snapshot("fixture-skill/SKILL.md"),
+        Err(GuardRefusal::PathChanged)
+    );
+
+    let writable = WorkspaceGuard::open(
+        &f.root,
+        &[Rule::Tree("skills")],
+        &[Rule::File("skills/skills-lock.json")],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        writable
+            .pin_read_root("skills")
+            .unwrap()
+            .snapshot("skills-lock.json"),
+        Err(GuardRefusal::GuardDenied),
+    );
+}

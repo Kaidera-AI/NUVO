@@ -6,6 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
+    sync::Arc,
 };
 
 use rustix::{
@@ -14,7 +15,9 @@ use rustix::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{AuthorizedCall, FileOperation, GuardRefusal, Workspace, policy::RelativePath};
+use crate::{
+    AuthorizedCall, FileOperation, GuardRefusal, Workspace, WorkspaceGuard, policy::RelativePath,
+};
 
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
@@ -139,20 +142,89 @@ impl Workspace {
         if Object::from_file(&root)? != identity {
             return Err(GuardRefusal::PathChanged);
         }
-        let mut directory = root;
-        for name in parts {
-            directory = open_directory(&directory, Path::new(name))?;
-            if Object::from_file(&directory)?.device != identity.device {
-                return Err(GuardRefusal::PathEscape);
-            }
-        }
-        Ok(directory)
+        directory_from(root, parts)
     }
 
     fn parent<'a>(&self, path: &'a RelativePath) -> Result<(File, &'a str)> {
         let mut parts: Vec<_> = path.parts().collect();
         let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
         Ok((self.directory(parts)?, name))
+    }
+}
+
+fn directory_from<'a>(
+    mut directory: File,
+    parts: impl IntoIterator<Item = &'a str>,
+) -> Result<File> {
+    let device = Object::from_file(&directory)?.device;
+    for name in parts {
+        directory = open_directory(&directory, Path::new(name))?;
+        if Object::from_file(&directory)?.device != device {
+            return Err(GuardRefusal::PathEscape);
+        }
+    }
+    Ok(directory)
+}
+
+/// A profile-selected subdirectory held across related reads. Each relative read
+/// still requires authorization against the workspace-wide scope and deny floor.
+/// Inputs used as trusted configuration must be outside the workspace write set.
+pub struct ReadRoot<'a> {
+    workspace: &'a Arc<Workspace>,
+    path: RelativePath,
+    directory: File,
+}
+
+impl WorkspaceGuard {
+    pub fn pin_read_root(&self, root: &str) -> Result<ReadRoot<'_>> {
+        let path = RelativePath::parse(root, true)?;
+        self.workspace.scope.check_floor(&path)?;
+        let directory = self.workspace.directory(path.parts())?;
+        Ok(ReadRoot {
+            workspace: &self.workspace,
+            path,
+            directory,
+        })
+    }
+}
+
+impl ReadRoot<'_> {
+    pub fn snapshot(&self, path: &str) -> Result<Vec<u8>> {
+        let relative = RelativePath::parse(path, false)?;
+        let full = if self.path.as_str() == "." {
+            relative.as_str().to_owned()
+        } else {
+            format!("{}/{}", self.path.as_str(), relative.as_str())
+        };
+        let full = RelativePath::parse(&full, false)?;
+        self.workspace.scope.authorize(&full, FileOperation::Read)?;
+        if self
+            .workspace
+            .scope
+            .authorize(&full, FileOperation::Write)
+            .is_ok()
+        {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        let call = AuthorizedCall {
+            workspace: Arc::clone(self.workspace),
+            operation: FileOperation::Read,
+            path: full,
+        };
+        let mut parts = relative.parts().collect::<Vec<_>>();
+        let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
+        let start = self
+            .directory
+            .try_clone()
+            .map_err(|_| GuardRefusal::InputUnavailable)?;
+        let parent = directory_from(start, parts)?;
+        let target = PinnedFile::open_at(&call, parent, name, OFlags::RDONLY, false)?;
+        let content = target.read()?;
+        let latest = self.workspace.directory(self.path.parts())?;
+        if Object::from_file(&latest)? != Object::from_file(&self.directory)? {
+            return Err(GuardRefusal::PathChanged);
+        }
+        Ok(content)
     }
 }
 
@@ -210,6 +282,16 @@ struct PinnedFile<'a> {
 impl<'a> PinnedFile<'a> {
     fn open(call: &'a AuthorizedCall, access: OFlags, allow_missing: bool) -> Result<Self> {
         let (parent, name) = call.workspace.parent(&call.path)?;
+        Self::open_at(call, parent, name, access, allow_missing)
+    }
+
+    fn open_at(
+        call: &'a AuthorizedCall,
+        parent: File,
+        name: &str,
+        access: OFlags,
+        allow_missing: bool,
+    ) -> Result<Self> {
         let file = match open_file(&parent, name, access) {
             Ok(file) => Some(file),
             Err(GuardRefusal::NotFound) if allow_missing => None,
@@ -220,6 +302,13 @@ impl<'a> PinnedFile<'a> {
 
     fn snapshot(&self) -> Result<Option<Vec<u8>>> {
         self.file.as_ref().map(snapshot).transpose()
+    }
+
+    fn read(&self) -> Result<Vec<u8>> {
+        self.revalidate()?;
+        let content = self.snapshot()?.ok_or(GuardRefusal::NotFound)?;
+        self.revalidate()?;
+        Ok(content)
     }
 
     // Check the present path against the descriptors we actually selected.
@@ -252,11 +341,7 @@ impl AuthorizedCall {
         if !matches!(self.operation, FileOperation::Read | FileOperation::Grep) {
             return Err(GuardRefusal::GuardDenied);
         }
-        let target = PinnedFile::open(self, OFlags::RDONLY, false)?;
-        target.revalidate()?;
-        let content = target.snapshot()?.ok_or(GuardRefusal::NotFound)?;
-        target.revalidate()?;
-        Ok(content)
+        PinnedFile::open(self, OFlags::RDONLY, false)?.read()
     }
 
     pub fn children(&self) -> Result<Vec<DirectoryEntry>> {

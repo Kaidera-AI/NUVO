@@ -50,7 +50,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: nuvo --version | run [--config FILE] [--task FILE | --row UUID --once] | rpc | doctor --config FILE"
+        "Usage: nuvo --version | run [--config FILE] [--task FILE [--skill SLUG] | --row UUID --once] | rpc | doctor --config FILE"
     );
     ExitCode::from(2)
 }

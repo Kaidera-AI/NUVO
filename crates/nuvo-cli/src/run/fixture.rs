@@ -74,6 +74,7 @@ pub(super) fn execute(root: &Path, mode: Mode, cut: bool) -> Result<u8, RunError
                 provider: "fixture",
                 model: "requested",
                 profile: None,
+                skill: None,
             },
         );
     }

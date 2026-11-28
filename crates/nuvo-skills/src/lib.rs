@@ -1,7 +1,12 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pinned skill-file lifecycle port.
+//! Pinned local skill files. A loaded body is private until the engine records its admission.
+
+use nuvo_guard::{GuardRefusal, WorkspaceGuard};
+use nuvo_journal::parse_unique;
+use nuvo_secrets::{ExclusionFilter, SecretFilter, Sink};
+use sha2::{Digest, Sha256};
 
 pub trait SkillFiles {
     type LoadedSkill;
@@ -9,4 +14,102 @@ pub trait SkillFiles {
 
     fn load(&mut self, slug: &str) -> Result<Self::LoadedSkill, Self::Error>;
     fn drop_skill(&mut self, skill: Self::LoadedSkill) -> Result<(), Self::Error>;
+}
+
+pub struct LoadedSkill {
+    pub sha256: String,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    InvalidSlug,
+    MissingPin,
+    PinMismatch,
+    PathDenied,
+    LoadFailed,
+}
+
+impl Refusal {
+    pub const fn contract_code(self) -> &'static str {
+        match self {
+            Self::InvalidSlug => "skill_invalid_slug",
+            Self::MissingPin => "skill_pin_missing",
+            Self::PinMismatch => "skill_pin_mismatch",
+            Self::PathDenied => "skill_path_denied",
+            Self::LoadFailed => "skill_load_failed",
+        }
+    }
+}
+
+pub fn load(
+    guard: &WorkspaceGuard,
+    root: Option<&str>,
+    slug: &str,
+    filter: &ExclusionFilter,
+) -> Result<LoadedSkill, Refusal> {
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    {
+        return Err(Refusal::InvalidSlug);
+    }
+    filter
+        .check_bytes(Sink::Journal, slug.as_bytes())
+        .map_err(|_| Refusal::LoadFailed)?;
+    let root = guard
+        .pin_read_root(root.ok_or(Refusal::PathDenied)?)
+        .map_err(path_error)?;
+    let lock = root.snapshot("skills-lock.json").map_err(|error| {
+        if error == GuardRefusal::NotFound {
+            Refusal::MissingPin
+        } else {
+            path_error(error)
+        }
+    })?;
+    let lock = parse_unique(&lock).ok_or(Refusal::MissingPin)?;
+    if lock["version"].as_u64() != Some(2) {
+        return Err(Refusal::MissingPin);
+    }
+    let pin = lock["skills"][slug]["computedHash"]
+        .as_str()
+        .filter(|pin| {
+            pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or(Refusal::MissingPin)?;
+
+    let bytes = root
+        .snapshot(&format!("{slug}/SKILL.md"))
+        .map_err(path_error)?;
+    let bytes = filter
+        .filter(Sink::Journal, &bytes)
+        .map_err(|_| Refusal::LoadFailed)?;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    if sha256 != pin {
+        return Err(Refusal::PinMismatch);
+    }
+    let body = String::from_utf8(bytes).map_err(|_| Refusal::LoadFailed)?;
+    if body.trim().is_empty() {
+        return Err(Refusal::LoadFailed);
+    }
+    Ok(LoadedSkill { sha256, body })
+}
+
+fn path_error(error: GuardRefusal) -> Refusal {
+    match error {
+        GuardRefusal::PathOutOfScope
+        | GuardRefusal::PathEscape
+        | GuardRefusal::CredentialPath
+        | GuardRefusal::GuardDenied
+        | GuardRefusal::PathChanged => Refusal::PathDenied,
+        _ => Refusal::LoadFailed,
+    }
 }

@@ -102,11 +102,7 @@ impl Scope {
         })
     }
 
-    pub(crate) fn authorize(
-        &self,
-        path: &RelativePath,
-        op: FileOperation,
-    ) -> Result<(), GuardRefusal> {
+    pub(crate) fn check_floor(&self, path: &RelativePath) -> Result<(), GuardRefusal> {
         let folded = path.0.to_lowercase();
         if denied_name(path)
             || self.protected.iter().any(|rule| {
@@ -114,8 +110,18 @@ impl Scope {
                 has_prefix(&protected, &folded)
             })
         {
-            return Err(GuardRefusal::CredentialPath);
+            Err(GuardRefusal::CredentialPath)
+        } else {
+            Ok(())
         }
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        path: &RelativePath,
+        op: FileOperation,
+    ) -> Result<(), GuardRefusal> {
+        self.check_floor(path)?;
         let can_read = || {
             self.read
                 .iter()

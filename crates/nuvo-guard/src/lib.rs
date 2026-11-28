@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-pub use files::{DirectoryEntry, Effect, EffectGate, MAX_FILE_BYTES, PreparedWrite};
+pub use files::{DirectoryEntry, Effect, EffectGate, MAX_FILE_BYTES, PreparedWrite, ReadRoot};
 pub use policy::Rule;
 use policy::{RelativePath, Scope};
 
