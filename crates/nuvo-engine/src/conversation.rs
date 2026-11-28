@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn chat_preserves_the_tool_id_for_the_continuation() {
-        let mut chat = Conversation::new(WireFormat::OpenAiChatCompletions, "fixture");
+        let mut chat = Conversation::new(WireFormat::OpenAiChatCompletions, "fixture", None);
         let calls = chat.observe(ResponseDisposition::Continue, json!([{"message":{
             "role":"assistant","content":null,"tool_calls":[{
                 "id":"fixture-id","type":"function","function":{"name":"read","arguments":"{\"path\":\"ok.txt\"}"}
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn messages_groups_tool_results_in_a_user_message() {
-        let mut chat = Conversation::new(WireFormat::AnthropicMessages, "fixture");
+        let mut chat = Conversation::new(WireFormat::AnthropicMessages, "fixture", None);
         let calls = chat
             .observe(
                 ResponseDisposition::Continue,
@@ -298,13 +298,13 @@ mod tests {
     #[test]
     fn responses_refuses_duplicate_or_unknown_tool_calls_before_dispatch() {
         let item = json!({"type":"function_call","call_id":"fixture","name":"read","arguments":"{\"path\":\"ok.txt\"}"});
-        let mut first = Conversation::new(WireFormat::OpenAiResponses, "fixture");
+        let mut first = Conversation::new(WireFormat::OpenAiResponses, "fixture", None);
         assert!(
             first
                 .observe(ResponseDisposition::Continue, json!([item, item]))
                 .is_err()
         );
-        let mut second = Conversation::new(WireFormat::OpenAiResponses, "fixture");
+        let mut second = Conversation::new(WireFormat::OpenAiResponses, "fixture", None);
         assert!(
             second
                 .observe(
