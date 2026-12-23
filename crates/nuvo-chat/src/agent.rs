@@ -608,7 +608,13 @@ fn system(
             text.push_str("\nCortex is installed, but this chat is not signed in to it.\n");
         })?;
         text.push_str(&format!("\n{}", briefing.text));
-        text.push_str("\nWhen you finish something a later worker needs to know, save it once with remember.\n");
+        text.push_str(
+            "\nThis briefing is only a part of what the project knows. Asked about its past, its decisions, its \
+             people or how things are done here, look first: search with recall, read the hits that fit by their \
+             id, then answer and name the record. Do not answer from the briefing alone, and do not say that \
+             you do not know before you have looked.\n\
+             When you finish something a later worker needs to know, save it once with remember.\n",
+        );
         Ok(briefing.worker)
     });
     (text, worker)

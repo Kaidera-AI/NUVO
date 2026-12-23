@@ -30,6 +30,8 @@ pub struct Tools {
     #[cfg(test)]
     pub(crate) guard_settings: Option<(PathBuf, u32)>,
     allowed: HashSet<String>,
+    /// The person said "Always in this chat" to changes of the project's files.
+    changes_allowed: bool,
     /// Who this chat is in Cortex.
     worker: Option<String>,
     /// Files changed since a command last checked anything.
@@ -115,10 +117,10 @@ pub fn definitions(config: &Config) -> Value {
     if config.cortex.is_some() {
         tools.push(tool(
             "recall",
-            "Search this project's memory in Cortex: decisions, facts, lessons and past work. \
-             Open a hit with: cortex record show ID",
-            json!({"query": {"type": "string"}}),
-            &["query"],
+            "This project's memory in Cortex: decisions, facts, lessons and past work. \
+             Give `query` to search: you get titles. Then give the `id` of a hit to read all of it.",
+            json!({"query": {"type": "string"}, "id": {"type": "string"}}),
+            &[],
         ));
         tools.push(tool(
             "remember",
@@ -140,6 +142,7 @@ impl Tools {
             guard_settings: None,
             folder,
             allowed: HashSet::new(),
+            changes_allowed: false,
             worker: None,
             unproven: Vec::new(),
         }
@@ -206,7 +209,7 @@ impl Tools {
                 agreed: false,
             };
             let (path, owner) = turn.tools.guard_settings();
-            let decision = guard::check(&path, owner, &turn.tools.shell, session,
+            let decision = guard::check(&path, owner, &mut turn.tools.shell, session,
                 &turn.tools.folder, &call.name, &input, cancel);
             match decision {
                 Ok(guard::Decision::Allow) => turn.run(&call.name, &input),
@@ -262,10 +265,10 @@ pub fn describe(name: &str, input: &Value) -> (&'static str, String) {
         "write" => ("edit", format!("Write {}", text("path"))),
         "bash" => ("execute", text("command")),
         "emx" => ("search", format!("Ask EMX: {}", text("question"))),
-        "recall" => (
-            "search",
-            format!("Search project memory: {}", text("query")),
-        ),
+        "recall" => match input["id"].as_str() {
+            Some(id) => ("read", format!("Read from project memory: {id}")),
+            None => ("search", format!("Search project memory: {}", text("query"))),
+        },
         "remember" => ("other", format!("Save to project memory: {}", text("text"))),
         other => ("other", other.to_owned()),
     }
@@ -339,21 +342,32 @@ impl Turn<'_> {
                     .cortex
                     .as_ref()
                     .ok_or("Cortex is not installed.")?;
+                let id = input["id"].as_str();
+                if let Some(id) = id
+                    && !id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                {
+                    return Err("`id` is the long number at the start of a hit.".into());
+                }
+                let what = id
+                    .or_else(|| input["query"].as_str())
+                    .ok_or("Give `query` to search, or `id` to read a hit.")?;
                 self.begin();
-                let query = text("query")?;
-                let mut args = vec!["search", "--limit", "8"];
+                let mut args = match id {
+                    Some(_) => vec!["record show", "--format", "json"],
+                    None => vec!["search", "--limit", "8"],
+                };
                 // Another chat may have signed the same terminal in as someone else.
                 if let Some(worker) = &self.tools.worker {
                     args.extend(["--expect-agent", worker]);
                 }
-                args.extend(["--", query]);
-                cortex::run(
+                args.extend(["--", what]);
+                let answer = cortex::run(
                     cortex,
                     &self.tools.folder,
                     self.tools.shell.pane.as_deref(),
                     &args,
-                )
-                .map_err(Into::into)
+                )?;
+                Ok(if id.is_some() { cortex::record(&answer) } else { answer })
             }
             "remember" => {
                 let cortex = self
@@ -451,8 +465,12 @@ impl Turn<'_> {
                 && !fs::metadata(path).is_ok_and(|info| info.is_file() && info.nlink() > 1)
         });
         // Ask before reading: a refusal must not reveal what is there.
-        if safe.is_none() {
-            self.ask(None)?;
+        match &safe {
+            None => drop(self.ask(None)?),
+            Some(_) if !self.client.is_order() && !self.tools.changes_allowed => {
+                self.tools.changes_allowed = self.ask(Some("changes to files of the project"))?;
+            }
+            Some(_) => {}
         }
         // What was checked is what is opened, and what is read is what is written.
         let mode = Mode::from_bits_truncate(0o666);

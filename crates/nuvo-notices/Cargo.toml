@@ -1,0 +1,14 @@
+# Copyright 2026 Kaidera AI
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "nuvo-notices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

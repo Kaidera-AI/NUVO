@@ -11,6 +11,7 @@ members = [
     "crates/nuvo-guard",
     "crates/nuvo-journal",
     "crates/nuvo-loop",
+    "crates/nuvo-notices",
     "crates/nuvo-provider",
     "crates/nuvo-receipt",
     "crates/nuvo-secrets",
@@ -19,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.99.1"
 license = "Apache-2.0"

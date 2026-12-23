@@ -35,4 +35,6 @@ NUVO also learned from many other projects without copying their code. They are
 listed in CREDITS.md.
 
 The licences of everything built into a NUVO program are in the file
-THIRD-PARTY-LICENSES.txt beside it. packaging/licences.py writes that file.
+THIRD-PARTY-LICENSES.txt beside it. From the repository, run
+cargo run --offline --locked -p nuvo-notices -- <target> THIRD-PARTY-LICENSES.txt
+to write that file.

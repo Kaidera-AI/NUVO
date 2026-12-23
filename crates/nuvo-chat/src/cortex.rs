@@ -32,7 +32,7 @@ pub fn run(
         return Err("The program cortex lies in this project, so NUVO does not start it.".into());
     }
     let mut process = child(&cortex.program);
-    process.arg(command);
+    process.args(command.split(' '));
     if let Some(profile) = &cortex.profile {
         process.args(["--profile", profile]);
     }
@@ -87,6 +87,24 @@ fn plain(answer: String) -> String {
         .ok()
         .and_then(|answer| answer["error"]["title"].as_str().map(str::to_owned));
     title.unwrap_or(answer)
+}
+
+/// All of one record. Without JSON, Cortex shows only its title.
+pub fn record(answer: &str) -> String {
+    let Ok(record) = serde_json::from_str::<Value>(answer) else {
+        return answer.to_owned();
+    };
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let day = text(&record["created_at"]).chars().take(10).collect::<String>();
+    let head = [text(&record["type"]), day, text(&record["state"])].join(", ");
+    let why = text(&record["fields"]["why"]);
+    let body = text(&record["body"]);
+    let why = if why.is_empty() || body.contains(&why) { String::new() } else { format!("Why: {why}") };
+    [head, text(&record["summary"]), why, body]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 pub struct Briefing {
@@ -205,6 +223,17 @@ mod tests {
         assert_eq!(plain(refusal.into()), "Install it.");
         assert_eq!(plain("not signed in".into()), "not signed in");
         assert_eq!(plain(r#"{"error":{}}"#.into()), r#"{"error":{}}"#);
+    }
+
+    #[test]
+    fn a_record_is_read_with_its_text() {
+        let answer = json!({"type": "decision", "created_at": "2026-12-23T04:55:09Z", "state": "active",
+            "summary": "We ship on Fridays", "body": "The shop is open then.", "fields": {"why": "fewer calls"}});
+        assert_eq!(
+            record(&answer.to_string()),
+            "decision, 2026-12-23, active\n\nWe ship on Fridays\n\nWhy: fewer calls\n\nThe shop is open then."
+        );
+        assert_eq!(record("no JSON"), "no JSON");
     }
 
     #[test]

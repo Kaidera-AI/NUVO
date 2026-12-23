@@ -646,9 +646,9 @@ fn edits_proves_reopens_and_changes_model() {
         "All done. \n\nNUVO: a.sh changed and nothing has checked it yet.\n\nIt prints two. "
     );
     assert!(!turn.text("agent_thought_chunk").contains("a.sh changed"));
-    assert_eq!(turn.asked.len(), 1, "an edit in the project does not ask");
+    assert_eq!(turn.asked.len(), 2);
     assert_eq!(
-        turn.asked[0]["options"][1]["name"],
+        turn.asked[1]["options"][1]["name"],
         "Always in this chat: bash a.sh"
     );
     assert!(
@@ -787,6 +787,70 @@ fn acp_selects_an_allowed_model_and_effort_for_one_session() {
     let turn = host.prompt(&session, "/model nothing", "no");
     assert!(turn.text("agent_message_chunk").contains("nothing"));
     assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+    host.stop();
+}
+
+/// What an app promises with "Ask for approval".
+#[test]
+fn nothing_is_changed_without_a_question() {
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let other = tempfile::tempdir().unwrap();
+    let (old, outside) = (project.path().join("old.txt"), other.path().join("out.txt"));
+    fs::write(&old, "old\n").unwrap();
+    let write = |path: &str| Say::Call("write", json!({"path": path, "content": "x\n"}));
+    let edit = || json!({"path": "old.txt", "edits": [{"oldText": "old", "newText": "changed"}]});
+    let bash = |command: &str| Say::Call("bash", json!({"command": command}));
+    let all = || {
+        vec![
+            write("new.txt"),
+            Say::Call("edit", edit()),
+            bash("echo x > made.txt"),
+            bash("rm old.txt"),
+            write(outside.to_str().unwrap()),
+            write(".env"),
+            Say::Text("Ready."),
+        ]
+    };
+    let mut script = all();
+    script.extend(all());
+    script.extend([write("later.txt"), Say::Text("Ready.")]);
+    let (address, seen) = model(script);
+    let mut host = Host::start(home.path(), &address, "m", &[]);
+    let session = host.open(project.path());
+
+    // "Do not allow": each one was asked about, nothing happened, and the model heard a clear no.
+    let turn = host.prompt(&session, "Go", "no");
+    assert_eq!(turn.asked.len(), 6);
+    assert_eq!(fs::read_to_string(&old).unwrap(), "old\n");
+    assert_eq!(fs::read_dir(project.path()).unwrap().count(), 1);
+    assert!(!outside.exists());
+    let told = seen.iter().take(7).last().unwrap().1.to_string();
+    assert_eq!(told.matches("The user did not allow this. Do not try it another way").count(), 6);
+    // Only changes in the project and named commands can be allowed for the whole chat.
+    let offers = |ask: &Value| ask["options"].as_array().unwrap().len() == 3;
+    assert_eq!(
+        turn.asked.iter().map(offers).collect::<Vec<_>>(),
+        [true, true, true, false, false, false]
+    );
+    assert_eq!(
+        turn.asked[0]["options"][1]["name"],
+        "Always in this chat: changes to files of the project"
+    );
+
+    // "Always in this chat": the second change is not asked about, everything else still is.
+    let turn = host.prompt(&session, "Go", "always");
+    assert_eq!(turn.asked.len(), 5);
+    assert_eq!(fs::read_to_string(&old).unwrap(), "changed\n");
+    assert!(project.path().join("new.txt").exists() && project.path().join("made.txt").exists());
+    assert!(!project.path().join(".env").exists() && !outside.exists());
+    host.stop();
+
+    // Opened again, the chat asks again.
+    let mut host = Host::start(home.path(), &address, "m", &[]);
+    load(&mut host, &session, project.path());
+    let turn = host.prompt(&session, "Go", "no");
+    assert_eq!(turn.asked.len(), 1);
+    assert!(!project.path().join("later.txt").exists());
     host.stop();
 }
 
@@ -1083,7 +1147,8 @@ fn cortex_and_emx_are_found_or_missed_politely() {
     fs::write(
         &cortex,
         "#!/bin/bash\nenv | grep -q NUVO_PROVIDER && exit 9\ncase $1 in\nboot) [ \"$2 $3 $4\" = \"bea --format json\" ] && { echo '{\"identity\":{\"name\":\"bea\"},\"skills\":[]}'; exit; }; [ \"$2 $3\" = \"--profile p.toml\" ] || { echo 'not signed in' >&2; exit 1; }; echo '{\"identity\":{\"name\":\"ada\"},\"skills\":[]}';;\n\
-         search) [[ \"$*\" == *\"--expect-agent ada \"* ]] || exit 3; echo \"hit for ${@: -1}\";;\n*) echo \"error: unrecognized subcommand\" >&2; exit 2;;\nesac\n",
+         search) [[ \"$*\" == *\"--expect-agent ada \"* ]] || exit 3; echo \"hit for ${@: -1}\";;\n\
+         record) [ \"$2 $3 $4 $5 $6 $7 $8 $9\" = \"show --profile p.toml --format json --expect-agent ada --\" ] || exit 4; echo '{\"type\":\"decision\",\"summary\":\"Fridays\",\"body\":\"All of '${10}'\"}';;\n*) echo \"error: unrecognized subcommand\" >&2; exit 2;;\nesac\n",
     )
     .unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
@@ -1098,6 +1163,8 @@ fn cortex_and_emx_are_found_or_missed_politely() {
     let (address, seen) = model(vec![
         Say::Call("recall", json!({"query": "why"})),
         Say::Call("emx", json!({"question": "who can deploy?"})),
+        Say::Call("recall", json!({"id": "01a2-0b"})),
+        Say::Call("recall", json!({"id": "--help"})),
         Say::Text("Ok. "),
         Say::Text("Still ada. "),
     ]);
@@ -1127,8 +1194,7 @@ fn cortex_and_emx_are_found_or_missed_politely() {
             .unwrap()
             .contains("Cortex as ada")
     );
-    seen.recv().unwrap();
-    let (_, last) = seen.recv().unwrap();
+    let (_, last) = seen.iter().take(4).last().unwrap();
     let results: Vec<_> = last["messages"]
         .as_array()
         .unwrap()
@@ -1138,6 +1204,9 @@ fn cortex_and_emx_are_found_or_missed_politely() {
         .collect();
     assert_eq!(results[0].trim(), "hit for why");
     assert!(results[1].contains("Who may deploy\nA named role."));
+    // A hit is read with all its text, without a question to the person.
+    assert!(results[2].contains("Fridays\n\nAll of 01a2-0b"), "{}", results[2]);
+    assert!(results[3].contains("the long number"), "{}", results[3]);
     // The host chose the worker, so its later commands would not follow a new one.
     let said = host.prompt(&session, "boot bea", "no");
     assert!(
@@ -1388,7 +1457,7 @@ fn an_unchecked_file_is_raised_once() {
     ]);
     let mut host = Host::start(home.path(), &address, "m", &[]);
     let session = host.open(project.path());
-    let turn = host.prompt(&session, "Write it", "no");
+    let turn = host.prompt(&session, "Write it", "once");
     assert_eq!(
         turn.text("agent_message_chunk"),
         "Done. \n\nNUVO: a.sh changed and nothing has checked it yet.\n\nNothing checks it. "

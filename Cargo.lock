@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-chat"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "regex",
  "reqwest",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-cortex"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "nuvo-guard",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-guard"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rustix",
  "sha2",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-journal"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jsonschema",
  "nuvo-secrets",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-loop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "nuvo-cortex",
@@ -948,8 +948,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuvo-notices"
+version = "0.2.2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nuvo-provider"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nuvo-secrets",
  "reqwest",
@@ -960,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-receipt"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nuvo-journal",
  "nuvo-secrets",
@@ -972,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-secrets"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "regex",
  "serde",
@@ -981,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-skills"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nuvo-guard",
  "nuvo-journal",
@@ -994,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-tools"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nuvo-guard",
  "tempfile",

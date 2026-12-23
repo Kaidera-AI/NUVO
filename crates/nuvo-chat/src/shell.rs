@@ -4,6 +4,7 @@
 //! One bash that lives as long as the chat, so `cd` and variables stay.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
@@ -54,6 +55,8 @@ pub struct Shell {
     /// A command that only looked went to another place, and bash has not followed yet.
     moved: bool,
     sandbox: Option<Sandbox>,
+    /// What a program in the background said while bash was asked something else.
+    left: String,
     /// The name of this chat for Cortex, once it is signed in.
     pub pane: Option<String>,
 }
@@ -79,6 +82,7 @@ impl Shell {
             running: None,
             moved: false,
             sandbox: None,
+            left: String::new(),
             pane: None,
         }
     }
@@ -91,6 +95,7 @@ impl Shell {
             running: None,
             moved: false,
             sandbox: Some(sandbox),
+            left: String::new(),
             pane: None,
         };
         let timeout = deadline
@@ -173,7 +178,8 @@ impl Shell {
                 first.extend(b" >/dev/null 2>&1\n");
             }
         }
-        let (mut text, end) = shell.answer(first, command, limit, cancel, self.sandbox.is_some());
+        let (said, end) = shell.answer(first, command, limit, cancel, self.sandbox.is_some());
+        let mut text = std::mem::take(&mut self.left) + &said;
         match end {
             End::At(code, Some((place, before))) => {
                 self.place = place;
@@ -189,6 +195,46 @@ impl Shell {
                 self.reset();
                 Ok(Outcome { text: format!("{}\n[{why} {then}]", text.trim_end()), exit: None })
             }
+        }
+    }
+
+    /// What the variables that a command names hold before it runs. An earlier command may have
+    /// set them, so the text of the command alone does not tell.
+    pub(crate) fn variables(
+        &mut self,
+        command: &str,
+        cancel: &AtomicBool,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let names = named(command);
+        let mut found = BTreeMap::new();
+        // Without its folder the command will not run either.
+        if names.is_empty() || !self.place.is_dir() {
+            return Ok(found);
+        }
+        let mark = format!("__nuvo_{}__", unique());
+        let ask = |name: &&str| {
+            format!(
+                "if [[ -n ${{{name}+x}}${{{name}[*]+x}} ]]; then \\builtin printf '{mark}=%s\\0' \"${{{name}[*]}}\"; \
+                 else \\builtin printf '{mark}-\\0'; fi\n"
+            )
+        };
+        let ask: String = names.iter().map(ask).collect();
+        let said = self.run(&ask, Duration::from_secs(5), cancel)?;
+        let mut parts = said.text.split(mark.as_str());
+        self.left = parts.next().unwrap_or_default().to_owned();
+        let mut answers = 0;
+        for (name, part) in names.iter().zip(parts) {
+            let Some((value, left)) = part.split_once('\0') else { break };
+            self.left.push_str(left);
+            answers += 1;
+            if let Some(value) = value.strip_prefix('=') {
+                found.insert((*name).to_owned(), value.to_owned());
+            }
+        }
+        if said.exit == Some(0) && answers == names.len() {
+            Ok(found)
+        } else {
+            Err("the shell did not tell its variables".into())
         }
     }
 
@@ -239,6 +285,20 @@ impl Shell {
         self.before = None;
         self.place.clone_from(&self.folder);
     }
+}
+
+/// The names that stand after `$` or `${` in a command.
+fn named(command: &str) -> BTreeSet<&str> {
+    let word = |byte: char| byte.is_ascii_alphanumeric() || byte == '_';
+    command
+        .split('$')
+        .skip(1)
+        .filter_map(|rest| {
+            let rest = rest.strip_prefix('{').map_or(rest, |rest| rest.trim_start_matches(['!', '#']));
+            let name = &rest[..rest.find(|byte| !word(byte)).unwrap_or(rest.len())];
+            (!name.is_empty() && !name.starts_with(|byte: char| byte.is_ascii_digit())).then_some(name)
+        })
+        .collect()
 }
 
 /// How a command ended.
@@ -621,7 +681,7 @@ impl Running {
         line.extend(b"eval ");
         line.extend(quoted(command.as_bytes()));
         line.extend(format!(
-            " </dev/null\nprintf '\\n{mark}%d\\0%s\\0%s\\0\\n' \"$?\" \"$(\\builtin pwd -P 2>/dev/null; printf /)\" \"${{OLDPWD-}}\"\n"
+            " </dev/null\n\\builtin printf '\\n{mark}%d\\0%s\\0%s\\0\\n' \"$?\" \"$(\\builtin pwd -P 2>/dev/null; \\builtin printf /)\" \"${{OLDPWD-}}\"\n"
         ).into_bytes());
         let mut pending = line.as_slice();
         let mut kept: Vec<u8> = Vec::new();
@@ -776,6 +836,27 @@ mod tests {
         assert_eq!(done.text, "/usr\na b\nerr\nend");
         assert_eq!(done.exit, Some(1));
         assert_eq!(run(&mut shell, "echo \"it's\"").text, "it's");
+    }
+
+    #[test]
+    fn tells_what_the_variables_of_a_command_hold() {
+        let project = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(project.path());
+        let go = AtomicBool::new(false);
+        assert_eq!(named("a $F ${G[1]} ${#H} ${!I} \\$J $1 $$ $(x) $((K)) ${L:-$M}"), BTreeSet::from(["F", "G", "H", "I", "J", "L", "M"]));
+        assert!(shell.variables("ls -l", &go).unwrap().is_empty() && !shell.used());
+        run(&mut shell, "set -eu; F=.env; G=(a 'b c'); H=$'two\\nlines\\n'; I=; printf() { echo no; }; (sleep 0.3; echo late) &");
+        let mut told = shell.variables("cat $F ${G[1]} \"$H\" $I $NOT_SET $HOME", &go).unwrap();
+        assert_eq!(told.remove("HOME"), std::env::var("HOME").ok());
+        let told: Vec<_> = told.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        assert_eq!(told, [("F", ".env"), ("G", "a b c"), ("H", "two\nlines\n"), ("I", "")]);
+        // What the background said meanwhile is not lost.
+        std::thread::sleep(Duration::from_millis(500));
+        shell.variables("echo $F", &go).unwrap();
+        assert_eq!(run(&mut shell, "echo $F").text, "late\n.env");
+        // Without an answer nobody may think that there are no variables.
+        run(&mut shell, "exec 3>&1 1>/dev/null 2>&1; F=x");
+        assert!(shell.variables("echo $F", &AtomicBool::new(true)).is_err());
     }
 
     #[test]

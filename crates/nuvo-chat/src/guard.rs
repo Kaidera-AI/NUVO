@@ -121,14 +121,19 @@ fn settings(path: &Path, owner: u32) -> Result<Option<Settings>, String> {
     Ok(Some(Settings { program, timeout: timeout.unwrap_or(Duration::from_secs(10)) }))
 }
 
-pub(crate) fn check(path: &Path, owner: u32, shell: &Shell, session: &str, folder: &Path,
+pub(crate) fn check(path: &Path, owner: u32, shell: &mut Shell, session: &str, folder: &Path,
     name: &str, input: &Value, cancel: &AtomicBool) -> Result<Decision, String> {
     let Some(settings) = settings(path, owner)? else { return Ok(Decision::Allow); };
     // A command runs where the last one left the shell, a file tool in the project.
     let place = if name == "bash" { shell.place() } else { folder };
     let place = place.to_str().ok_or_else(|| failed(NOT_TEXT))?;
-    let request = json!({"hook_event_name":"PreToolUse", "session_id": session, "cwd": place,
+    let mut request = json!({"hook_event_name":"PreToolUse", "session_id": session, "cwd": place,
         "tool_name": name, "tool_input": input, "harness":"nuvo"});
+    // A command may name a file by a variable that an earlier one set.
+    if name == "bash" && let Some(command) = input["command"].as_str() {
+        let variables = shell.variables(command, cancel).map_err(|why| failed(&why))?;
+        if !variables.is_empty() { request["variables"] = json!(variables); }
+    }
     let answer = ask(&settings, shell, folder, &[], &request, cancel).map_err(|why| failed(&why))?;
     match answer.code {
         0 if answer.out.is_empty() && !answer.heard => Err(failed("it did not read the request")),
@@ -295,7 +300,7 @@ mod tests {
             Self { dir, config, program, owner }
         }
         fn check(&self, name: &str, input: Value) -> Result<Decision, String> {
-            check(&self.config, self.owner, &Shell::new(self.dir.path()), "session-123", self.dir.path(), name, &input, &AtomicBool::new(false))
+            check(&self.config, self.owner, &mut Shell::new(self.dir.path()), "session-123", self.dir.path(), name, &input, &AtomicBool::new(false))
         }
     }
     fn response(decision: &str) -> String {
@@ -393,7 +398,7 @@ mod tests {
         let mut shell = Shell::new(&project);
         shell.run("cd sub", Duration::from_secs(5), &AtomicBool::new(false)).unwrap();
         for (name, place) in [("bash", project.join("sub")), ("write", project.clone())] {
-            check(&f.config, f.owner, &shell, "s", &project, name, &json!({}), &AtomicBool::new(false)).unwrap();
+            check(&f.config, f.owner, &mut shell, "s", &project, name, &json!({}), &AtomicBool::new(false)).unwrap();
             let got: Value = serde_json::from_slice(&fs::read(project.join("input.json")).unwrap()).unwrap();
             assert_eq!(got["cwd"], json!(place), "{name}");
         }
@@ -401,7 +406,24 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let odd = project.join(std::ffi::OsStr::from_bytes(b"\xff"));
         fs::create_dir(&odd).unwrap();
-        assert!(check(&f.config, f.owner, &Shell::new(&odd), "s", &odd, "bash", &json!({}), &AtomicBool::new(false)).unwrap_err().contains("not valid text"));
+        assert!(check(&f.config, f.owner, &mut Shell::new(&odd), "s", &odd, "bash", &json!({}), &AtomicBool::new(false)).unwrap_err().contains("not valid text"));
+    }
+
+    #[test]
+    fn a_command_is_shown_with_what_its_variables_hold() {
+        let f = Fixture::new("cat > input.json");
+        let mut shell = Shell::new(f.dir.path());
+        let mut variables = |name: &str, input: Value| {
+            check(&f.config, f.owner, &mut shell, "s", f.dir.path(), name, &input, &AtomicBool::new(false)).unwrap();
+            let got: Value = serde_json::from_slice(&fs::read(f.dir.path().join("input.json")).unwrap()).unwrap();
+            if name == "bash" {
+                shell.run(input["command"].as_str().unwrap(), Duration::from_secs(5), &AtomicBool::new(false)).unwrap();
+            }
+            got.get("variables").cloned()
+        };
+        assert_eq!(variables("bash", json!({"command":"F=.env"})), None);
+        assert_eq!(variables("bash", json!({"command":"cat $F ${NOT_SET}"})), Some(json!({"F":".env"})));
+        assert_eq!(variables("write", json!({"path":"$F", "content":"$F"})), None);
     }
 
     #[test]
@@ -416,7 +438,7 @@ mod tests {
                         cancelled.store(true, Ordering::Relaxed);
                     });
                 }
-                let result = check(&f.config, f.owner, &Shell::new(f.dir.path()), "s", f.dir.path(), "bash", &json!({}), &cancelled).unwrap_err();
+                let result = check(&f.config, f.owner, &mut Shell::new(f.dir.path()), "s", f.dir.path(), "bash", &json!({}), &cancelled).unwrap_err();
                 assert!(result.contains(if cancel_early { "stopped" } else { "time limit" }), "{result}");
             });
             let pid = fs::read_to_string(f.dir.path().join("child.pid")).unwrap();
