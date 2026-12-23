@@ -7,9 +7,11 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
-use nuvo_engine::{NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
+use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, SkillSource, utc_now};
 use nuvo_guard::{FileOperation, Guard, GuardRefusal, Request, WorkspaceGuard};
 use nuvo_journal::Writer;
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
@@ -18,8 +20,11 @@ use nuvo_secrets::ExclusionFilter;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::control::ActiveTurn;
+
 #[cfg(feature = "engine-fixture")]
 mod fixture;
+pub(crate) mod kos;
 mod live;
 mod profile;
 
@@ -67,7 +72,82 @@ impl RunError {
 }
 
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let mut args = args.peekable();
+    if matches!(
+        args.peek().and_then(|flag| flag.to_str()),
+        Some("--order" | "--result" | "--minutes" | "--read" | "--env" | "--account")
+    ) {
+        return ExitCode::from(match parse_order(args) {
+            Some(order) => match arm_order_signals() {
+                Ok(()) => order.run(&ORDER_STOPPED),
+                Err(()) => nuvo_chat::order_not_started("NUVO could not handle stop signals."),
+            },
+            None => nuvo_chat::order_not_started(
+                "Usage: nuvo run --order FILE --result FILE --minutes N [--read PATH]... [--env NAME]... [--account -]",
+            ),
+        });
+    }
     match parse(args).and_then(execute) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => error.report(),
+    }
+}
+
+fn parse_order(mut args: impl Iterator<Item = OsString>) -> Option<nuvo_chat::Order> {
+    let (mut order, mut result, mut limit) = (None, None, None);
+    let mut read = Vec::new();
+    let mut env = Vec::new();
+    let mut account_stdin = false;
+    while let Some(flag) = args.next() {
+        let value = args.next()?;
+        match flag.to_str()? {
+            "--order" if order.is_none() => order = Some(PathBuf::from(value)),
+            "--result" if result.is_none() => result = Some(PathBuf::from(value)),
+            "--read" => read.push(PathBuf::from(value)),
+            "--env" => env.push(value),
+            "--account" if !account_stdin && value == "-" => account_stdin = true,
+            "--minutes" if limit.is_none() => {
+                let minutes = value.to_str()?.parse::<f64>().ok()?;
+                limit = Some(Duration::try_from_secs_f64(minutes * 60.0).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    Some(nuvo_chat::Order {
+        order: order?,
+        result: result?,
+        limit: limit?,
+        read,
+        env,
+        account_stdin,
+    })
+}
+
+static ORDER_STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn arm_order_signals() -> Result<(), ()> {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" fn stop(_signal: libc::c_int) {
+            ORDER_STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // This process only runs one order. The handler only stores to a lock-free atomic.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = stop as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGTERM, libc::SIGINT] {
+                if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn integrated_rpc(path: &Path, channel: kos::Channel) -> ExitCode {
+    match profile::run_integrated(path, channel) {
         Ok(code) => ExitCode::from(code),
         Err(error) => error.report(),
     }
@@ -167,7 +247,20 @@ struct Selection<'a> {
     provider: &'a str,
     model: &'a str,
     profile: Option<[u8; 32]>,
-    skill: Option<(Option<SkillRoot<'a>>, &'a str)>,
+    skill: Option<(SkillSource<'a>, &'a str)>,
+}
+
+impl Selection<'_> {
+    fn run<P: Provider<Response = ModelResponse, Error = Refusal>>(
+        &self,
+        engine: &mut NativeEngine<P>,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        remaining: &dyn Fn() -> Option<std::time::Duration>,
+        stop: &ActiveTurn,
+    ) -> Result<RunOutcome, EngineError> {
+        engine.run_controlled(writer, input, self.skill, remaining, stop)
+    }
 }
 
 fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
@@ -197,11 +290,15 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
         requested_model: selection.model,
         profile_sha256: selection.profile,
     };
-    let result = match selection.skill {
-        Some((root, slug)) => engine.run_with_skill(&mut writer, input, root, slug),
-        None => engine.run(&mut writer, input),
-    }
-    .map_err(|_| RunError::Execution)?;
+    let result = selection
+        .run(
+            &mut engine,
+            &mut writer,
+            input,
+            &|| Some(std::time::Duration::MAX),
+            &ActiveTurn::default(),
+        )
+        .map_err(|_| RunError::Execution)?;
     match result {
         RunOutcome::Completed(receipt) => {
             output(&receipt, false)?;
@@ -211,8 +308,17 @@ fn standalone<P: Provider<Response = ModelResponse, Error = Refusal>>(
             output(&receipt, false)?;
             Ok(1)
         }
+        RunOutcome::Stopped(receipt) => {
+            output(&receipt, false)?;
+            Ok(4)
+        }
         RunOutcome::Parked => Err(RunError::Held),
     }
+}
+
+pub(super) fn control_root(config: &Path) -> Result<std::fs::File, nuvo_cli::rpc::Refusal> {
+    profile::control_root(config)
+        .map_err(|_| nuvo_cli::rpc::Refusal::new("authority_missing", "admission"))
 }
 
 fn task_text(guard: &WorkspaceGuard, task: &Path) -> Result<String, RunError> {

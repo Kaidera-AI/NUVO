@@ -3,10 +3,14 @@
 
 //! Pinned local skill files. A loaded body is private until the engine records its admission.
 
-use nuvo_guard::{GuardRefusal, WorkspaceGuard};
+use nuvo_guard::{BundleSnapshot, GuardRefusal, WorkspaceGuard};
 use nuvo_journal::parse_unique;
 use nuvo_secrets::{ExclusionFilter, SecretFilter, Sink};
 use sha2::{Digest, Sha256};
+
+mod bundle;
+
+pub use bundle::SkillRootRef;
 
 pub trait SkillFiles {
     type LoadedSkill;
@@ -23,6 +27,12 @@ pub struct SkillRoot<'a> {
     pub lock_sha256: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
+pub enum SkillSource<'a> {
+    Legacy(Option<SkillRoot<'a>>),
+    Managed(SkillRootRef<'a>),
+}
+
 pub struct LoadedSkill {
     pub sha256: String,
     pub body: String,
@@ -33,6 +43,8 @@ pub enum Refusal {
     InvalidSlug,
     MissingPin,
     PinMismatch,
+    RootMissing,
+    DigestMismatch,
     PathDenied,
     LoadFailed,
 }
@@ -43,6 +55,8 @@ impl Refusal {
             Self::InvalidSlug => "skill_invalid_slug",
             Self::MissingPin => "skill_pin_missing",
             Self::PinMismatch => "skill_pin_mismatch",
+            Self::RootMissing => "skill_root_missing",
+            Self::DigestMismatch => "skill_digest_mismatch",
             Self::PathDenied => "skill_path_denied",
             Self::LoadFailed => "skill_load_failed",
         }
@@ -55,6 +69,15 @@ pub fn load(
     slug: &str,
     filter: &ExclusionFilter,
 ) -> Result<LoadedSkill, Refusal> {
+    load_from(guard, SkillSource::Legacy(source), slug, filter).map(|(skill, _)| skill)
+}
+
+pub fn load_from(
+    guard: &WorkspaceGuard,
+    source: SkillSource<'_>,
+    slug: &str,
+    filter: &ExclusionFilter,
+) -> Result<(LoadedSkill, Option<BundleSnapshot>), Refusal> {
     if slug.is_empty()
         || slug.len() > 64
         || !slug.split('-').all(|part| {
@@ -69,6 +92,22 @@ pub fn load(
     filter
         .check_bytes(Sink::Journal, slug.as_bytes())
         .map_err(|_| Refusal::LoadFailed)?;
+    match source {
+        SkillSource::Legacy(source) => {
+            load_legacy(guard, source, slug, filter).map(|skill| (skill, None))
+        }
+        SkillSource::Managed(source) => {
+            bundle::load(guard, source, slug, filter).map(|(skill, bundle)| (skill, Some(bundle)))
+        }
+    }
+}
+
+fn load_legacy(
+    guard: &WorkspaceGuard,
+    source: Option<SkillRoot<'_>>,
+    slug: &str,
+    filter: &ExclusionFilter,
+) -> Result<LoadedSkill, Refusal> {
     let source = source.ok_or(Refusal::PathDenied)?;
     let root = guard.pin_read_root(source.path).map_err(path_error)?;
     let lock_pin = source
@@ -107,6 +146,10 @@ pub fn load(
     if sha256 != pin {
         return Err(Refusal::PinMismatch);
     }
+    loaded(sha256, bytes)
+}
+
+fn loaded(sha256: String, bytes: Vec<u8>) -> Result<LoadedSkill, Refusal> {
     let body = String::from_utf8(bytes).map_err(|_| Refusal::LoadFailed)?;
     if body.trim().is_empty() {
         return Err(Refusal::LoadFailed);

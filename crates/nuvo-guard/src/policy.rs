@@ -139,6 +139,10 @@ impl Scope {
             Err(GuardRefusal::PathOutOfScope)
         }
     }
+
+    pub(crate) fn write_paths(&self) -> impl Iterator<Item = (&RelativePath, bool)> {
+        self.write.iter().map(|rule| (&rule.path, rule.tree))
+    }
 }
 
 fn has_prefix(prefix: &str, path: &str) -> bool {

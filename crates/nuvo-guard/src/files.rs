@@ -1,6 +1,8 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
+mod bundle;
+
 use std::{
     fs::{File, Metadata},
     io::{ErrorKind, Read, Seek, SeekFrom, Write},
@@ -19,6 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     AuthorizedCall, FileOperation, GuardRefusal, Workspace, WorkspaceGuard, policy::RelativePath,
 };
+pub use bundle::{BundleFile, BundleSnapshot};
 
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 1024;
@@ -165,20 +168,27 @@ fn open_directory(parent: &File, name: &Path) -> Result<File> {
 }
 
 impl Workspace {
-    pub(crate) fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
+    fn checked_root(&self) -> Result<File> {
         let root = open_root(&self.root_path, &self.private)?;
         let identity = Object::from_file(&self.root)?;
         if Object::from_file(&root)? != identity {
             return Err(GuardRefusal::PathChanged);
         }
-        directory_from(root, parts, &self.private)
+        Ok(root)
     }
 
-    fn parent<'a>(&self, path: &'a RelativePath) -> Result<(File, &'a str)> {
-        let mut parts: Vec<_> = path.parts().collect();
-        let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
-        Ok((self.directory(parts)?, name))
+    pub(crate) fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
+        directory_from(self.checked_root()?, parts, &self.private)
     }
+}
+
+fn descend(directory: &File, name: &str, device: u64, private: &[File]) -> Result<File> {
+    let next = open_directory(directory, Path::new(name))?;
+    exclude_private(&next, private)?;
+    if Object::from_file(&next)?.device != device {
+        return Err(GuardRefusal::PathEscape);
+    }
+    Ok(next)
 }
 
 fn directory_from<'a>(
@@ -189,11 +199,7 @@ fn directory_from<'a>(
     let device = Object::from_file(&directory)?.device;
     exclude_private(&directory, private)?;
     for name in parts {
-        directory = open_directory(&directory, Path::new(name))?;
-        exclude_private(&directory, private)?;
-        if Object::from_file(&directory)?.device != device {
-            return Err(GuardRefusal::PathEscape);
-        }
+        directory = descend(&directory, name, device, private)?;
     }
     Ok(directory)
 }
@@ -242,6 +248,7 @@ impl ReadRoot<'_> {
             workspace: Arc::clone(self.workspace),
             operation: FileOperation::Read,
             path: full,
+            bundle: None,
         };
         let mut parts = relative.parts().collect::<Vec<_>>();
         let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
@@ -280,11 +287,15 @@ fn stamp(info: &Metadata) -> (Object, u64, i64, i64, i64, i64, u64) {
 }
 
 fn snapshot(file: &File) -> Result<Vec<u8>> {
+    bounded_snapshot(file, MAX_FILE_BYTES).map(|(bytes, _)| bytes)
+}
+
+fn bounded_snapshot(file: &File, limit: usize) -> Result<(Vec<u8>, u32)> {
     let previous = metadata(file)?;
     if !previous.is_file() || previous.nlink() != 1 {
         return Err(GuardRefusal::GuardDenied);
     }
-    if previous.len() > MAX_FILE_BYTES as u64 {
+    if previous.len() > limit as u64 {
         return Err(GuardRefusal::LimitExceeded);
     }
     let mut cursor = file;
@@ -293,16 +304,16 @@ fn snapshot(file: &File) -> Result<Vec<u8>> {
         .map_err(|_| GuardRefusal::InputUnavailable)?;
     let mut bytes = Vec::new();
     cursor
-        .take(MAX_FILE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| GuardRefusal::InputUnavailable)?;
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > limit {
         return Err(GuardRefusal::LimitExceeded);
     }
     if stamp(&metadata(file)?) != stamp(&previous) || bytes.len() as u64 != previous.len() {
         return Err(GuardRefusal::PathChanged);
     }
-    Ok(bytes)
+    Ok((bytes, previous.mode()))
 }
 
 struct PinnedFile<'a> {
@@ -313,7 +324,7 @@ struct PinnedFile<'a> {
 
 impl<'a> PinnedFile<'a> {
     fn open(call: &'a AuthorizedCall, access: OFlags, allow_missing: bool) -> Result<Self> {
-        let (parent, name) = call.workspace.parent(&call.path)?;
+        let (parent, name) = call.parent()?;
         Self::open_at(call, parent, name, access, allow_missing)
     }
 
@@ -363,12 +374,18 @@ impl<'a> PinnedFile<'a> {
     }
 
     #[cfg(target_os = "linux")]
-    fn exclusive_create(&self, _name: &str) -> Result<File> {
+    fn exclusive_create(&self, name: &str) -> Result<File> {
         let resolve =
             fs::ResolveFlags::BENEATH | fs::ResolveFlags::NO_SYMLINKS | fs::ResolveFlags::NO_XDEV;
+        // Managed turns must create through the already checked parent.
+        let (directory, path) = if self.call.bundle.is_some() {
+            (&self.parent, name)
+        } else {
+            (&self.call.workspace.root, self.call.path.as_str())
+        };
         fs::openat2(
-            &self.call.workspace.root,
-            self.call.path.as_str(),
+            directory,
+            path,
             file_flags(OFlags::RDWR) | OFlags::CREATE | OFlags::EXCL,
             Mode::RUSR | Mode::WUSR,
             resolve,
@@ -410,7 +427,8 @@ impl<'a> PinnedFile<'a> {
         // Linux creation resolves from the workspace root. A replacement
         // parent may contain the new inode, so check that descriptor as well.
         #[cfg(target_os = "linux")]
-        if let Ok((parent, _)) = self.call.workspace.parent(&self.call.path)
+        if self.call.bundle.is_none()
+            && let Ok((parent, _)) = self.call.parent()
             && unlink_empty_creation(&parent, name, file)?
         {
             return Ok(());
@@ -433,11 +451,7 @@ impl<'a> PinnedFile<'a> {
     // Data IO uses the selected descriptor, never the opened verifier.
     fn revalidate(&self) -> Result<()> {
         let changed = |_| GuardRefusal::PathChanged;
-        let (parent, name) = self
-            .call
-            .workspace
-            .parent(&self.call.path)
-            .map_err(changed)?;
+        let (parent, name) = self.call.parent().map_err(changed)?;
         if Object::from_file(&parent)? != Object::from_file(&self.parent)? {
             return Err(GuardRefusal::PathChanged);
         }
@@ -488,9 +502,33 @@ fn unlink_empty_creation(parent: &File, name: &str, created: &File) -> Result<bo
 }
 
 impl AuthorizedCall {
+    fn directory<'a>(&self, parts: impl IntoIterator<Item = &'a str>) -> Result<File> {
+        match &self.bundle {
+            Some(bundle) => bundle.live_directory(&self.workspace, parts),
+            None => self.workspace.directory(parts),
+        }
+    }
+
+    fn parent(&self) -> Result<(File, &str)> {
+        let mut parts: Vec<_> = self.path.parts().collect();
+        let name = parts.pop().ok_or(GuardRefusal::PathEscape)?;
+        Ok((self.directory(parts)?, name))
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         if !matches!(self.operation, FileOperation::Read | FileOperation::Grep) {
             return Err(GuardRefusal::GuardDenied);
+        }
+        if let Some((bundle, path)) = self.bundle_path() {
+            let bytes = &bundle
+                .files()
+                .get(path)
+                .ok_or(GuardRefusal::NotFound)?
+                .bytes;
+            if bytes.len() > MAX_FILE_BYTES {
+                return Err(GuardRefusal::LimitExceeded);
+            }
+            return Ok(bytes.clone());
         }
         PinnedFile::open(self, OFlags::RDONLY, false)?.read()
     }
@@ -499,7 +537,10 @@ impl AuthorizedCall {
         if self.operation != FileOperation::List {
             return Err(GuardRefusal::GuardDenied);
         }
-        let directory = self.workspace.directory(self.path.parts())?;
+        if let Some((bundle, path)) = self.bundle_path() {
+            return bundle.children(&self.workspace, &self.path, path);
+        }
+        let directory = self.directory(self.path.parts())?;
         let identity = Object::from_file(&directory)?;
         let entries = Dir::read_from(&directory).map_err(map_open)?;
         let mut visible = Vec::new();
@@ -549,7 +590,6 @@ impl AuthorizedCall {
             });
         }
         let current = self
-            .workspace
             .directory(self.path.parts())
             .map_err(|_| GuardRefusal::PathChanged)?;
         if Object::from_file(&current)? != identity {
@@ -561,6 +601,9 @@ impl AuthorizedCall {
 
     pub fn prepare_write(&self) -> Result<PreparedWrite<'_>> {
         if !matches!(self.operation, FileOperation::Write | FileOperation::Edit) {
+            return Err(GuardRefusal::GuardDenied);
+        }
+        if self.bundle_path().is_some() {
             return Err(GuardRefusal::GuardDenied);
         }
         let target = PinnedFile::open(self, OFlags::RDWR, self.operation == FileOperation::Write)?;

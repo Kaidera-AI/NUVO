@@ -25,4 +25,7 @@ mod storage;
 
 pub use effect::{EffectGate, EffectIntent, EffectObservation, EffectResult, confirmed_files};
 pub use schema::{parse_unique, valid_receipt, valid_rpc};
-pub use storage::{JournalError, Writer, validate_records};
+pub use storage::{
+    JournalError, Writer, read_receipt_evidence, read_run_records, read_synced_run_records,
+    validate_records,
+};

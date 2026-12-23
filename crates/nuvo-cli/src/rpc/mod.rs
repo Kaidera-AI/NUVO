@@ -137,6 +137,15 @@ pub struct StoreError;
 /// authority. A backend must independently fence every durable action.
 pub trait Backend {
     fn observe(&mut self) -> Result<Admission, Refusal>;
+    fn observe_for(&mut self, _method: &str, _params: &Value) -> Result<Admission, Refusal> {
+        self.observe()
+    }
+    fn defer_start_ack(&self) -> bool {
+        false
+    }
+    fn capability_launch(&self) -> Option<&str> {
+        None
+    }
     fn lookup(&mut self, id: &str) -> Result<Option<Record>, StoreError>;
     /// Persist the private payload and return its stable opaque locator.
     fn stage(&mut self, kind: &'static str, payload: &Value) -> Result<String, StoreError>;
@@ -155,6 +164,23 @@ pub trait Backend {
     /// The runtime rechecks the binding, hold, target and allowed provider at
     /// application. It reads task or steer text through the verified stage.
     fn apply(&mut self, record: &Record, params: &Value, result: &Value) -> Result<(), StoreError>;
+    fn recover_pending(
+        &mut self,
+        _record: &Record,
+        _params: &Value,
+        _result: &Value,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn interrupt(&mut self, _params: &Value) -> Option<Result<u64, Refusal>> {
+        None
+    }
+
+    fn after_reply(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn replay_id(&mut self) -> Result<String, StoreError>;
 }
 
@@ -244,7 +270,7 @@ fn id_of(frame: &Value) -> Value {
     }
 }
 
-fn contract_id(value: &str) -> bool {
+pub fn contract_id(value: &str) -> bool {
     value.len() <= 128
         && value
             .as_bytes()
@@ -256,6 +282,17 @@ fn contract_id(value: &str) -> bool {
 }
 
 pub fn dispatch(backend: &mut impl Backend, filter: &ExclusionFilter, line: &[u8]) -> Vec<u8> {
+    dispatch_frame(backend, filter, line, None)
+}
+
+type Interrupt<'a> = dyn FnMut(&Value) -> Result<u64, Refusal> + 'a;
+
+fn dispatch_frame(
+    backend: &mut impl Backend,
+    filter: &ExclusionFilter,
+    line: &[u8],
+    interrupt: Option<&mut Interrupt<'_>>,
+) -> Vec<u8> {
     let frame = if line.len() >= MAX_FRAME {
         rigid(Value::Null, -32600, "Invalid Request")
     } else if let Some(message) = parse_unique(line) {
@@ -277,6 +314,26 @@ pub fn dispatch(backend: &mut impl Backend, filter: &ExclusionFilter, line: &[u8
                 rigid(id, -32601, "Method not found")
             } else if !valid_rpc(&message) {
                 rigid(id, -32602, "Invalid params")
+            } else if method == Some("turn/interrupt") {
+                let params = &message["params"];
+                let decision = match interrupt {
+                    Some(interrupt) => Some(interrupt(params)),
+                    None => backend.interrupt(params),
+                };
+                match decision {
+                    Some(Ok(sequence)) => Ack::Accepted(json!({
+                        "method":"turn/interrupt","run_id":params["run_id"],
+                        "turn_id":params["turn_id"],"disposition":"accepted"
+                    }))
+                    .frame(
+                        id,
+                        params["command_id"].as_str().unwrap_or_default(),
+                        sequence,
+                    ),
+                    Some(Err(reason)) => refuse(id, reason, None),
+                    None => process(backend, filter, id.clone(), &message)
+                        .unwrap_or_else(|_| rigid(id, -32603, "Internal error")),
+                }
             } else {
                 process(backend, filter, id.clone(), &message)
                     .unwrap_or_else(|_| rigid(id, -32603, "Internal error"))
@@ -293,8 +350,36 @@ pub fn dispatch(backend: &mut impl Backend, filter: &ExclusionFilter, line: &[u8
 pub fn serve(
     backend: &mut impl Backend,
     filter: &ExclusionFilter,
+    input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    serve_frames(input, output, filter, |line, output| {
+        write_frame(output, &dispatch(backend, filter, line))?;
+        backend.after_reply()
+    })
+}
+
+/// The local process enables only interrupt, using the active run's authority.
+/// Admission and execution of new work still require the integrated backend.
+pub fn serve_with_interrupt(
+    filter: &ExclusionFilter,
+    input: impl BufRead,
+    output: impl Write,
+    mut interrupt: impl FnMut(&Value) -> Result<u64, Refusal>,
+) -> io::Result<()> {
+    serve_frames(input, output, filter, |line, output| {
+        write_frame(
+            output,
+            &dispatch_frame(&mut ClosedAdmission, filter, line, Some(&mut interrupt)),
+        )
+    })
+}
+
+fn serve_frames(
     mut input: impl BufRead,
     mut output: impl Write,
+    filter: &ExclusionFilter,
+    mut dispatch: impl FnMut(&[u8], &mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
     loop {
         let mut frame = Vec::new();
@@ -314,14 +399,25 @@ pub fn serve(
             output.flush()?;
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
-        let reply = dispatch(backend, filter, &frame);
-        if reply.is_empty() {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
-        output.write_all(&reply)?;
-        output.write_all(b"\n")?;
-        output.flush()?;
+        dispatch(&frame, &mut output)?;
     }
+}
+
+fn write_frame(output: &mut dyn Write, reply: &[u8]) -> io::Result<()> {
+    if reply.is_empty() {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    output.write_all(reply)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+pub fn matching_scope(left: &Value, right: &Value) -> bool {
+    bootstrap::normalized_scope(left, false) == bootstrap::normalized_scope(right, false)
+}
+
+pub fn scope_digest(scope: &Value) -> Result<String, StoreError> {
+    canonical(&bootstrap::normalized_scope(scope, false)).map(|bytes| digest(&bytes))
 }
 
 fn authorized(admission: &Admission, method: &str, params: &Value) -> Result<(), Refusal> {
@@ -346,8 +442,7 @@ fn authorized(admission: &Admission, method: &str, params: &Value) -> Result<(),
         }
         if params["identity"] != *identity
             || params["claim"] != admission.claim
-            || bootstrap::normalized_scope(&params["scope"], false)
-                != bootstrap::normalized_scope(&admission.scope, false)
+            || !matching_scope(&params["scope"], &admission.scope)
         {
             return Err(Refusal::new("scope_mismatch", "admission"));
         }
@@ -425,6 +520,13 @@ fn prepare(method: &str, identity: &Value, params: &Value) -> Result<Prepared, S
     })
 }
 
+pub fn interrupt_digest(identity: &Value, params: &Value) -> Result<String, StoreError> {
+    prepare("turn/interrupt", identity, params)?.command["command_sha256"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(StoreError)
+}
+
 fn journal_safe(filter: &ExclusionFilter, value: &Value) -> Result<(), StoreError> {
     filter
         .check_value(Sink::Journal, value)
@@ -440,12 +542,21 @@ fn process(
     let params = &message["params"];
     let command_id = params["command_id"].as_str().ok_or(StoreError)?;
     let method = message["method"].as_str().ok_or(StoreError)?;
-    let admission = match backend.observe() {
+    let admission = match backend.observe_for(method, params) {
         Ok(admission) => admission,
         Err(reason) => return Ok(refuse(id, reason, None)),
     };
     if let Err(reason) = authorized(&admission, method, params) {
         return Ok(refuse(id, reason, None));
+    }
+    // A terminal resume observes the committed seal without taking a writer
+    // lease. Its sequence identifies the journal snapshot it observed.
+    if admission.state["phase"] == "terminal" && method == "thread/start" {
+        let seq = admission.state["last_seq"].as_u64().ok_or(StoreError)?;
+        return Ok(
+            bootstrap::read_terminal(&admission, params, backend.capability_launch())?
+                .frame(id, command_id, seq),
+        );
     }
     let prepared = prepare(method, &admission.identity, params)?;
     // Trusted runtime data may contain a credential value in a field such as
@@ -453,23 +564,41 @@ fn process(
     journal_safe(filter, &prepared.command)?;
     journal_safe(filter, &prepared.safe)?;
 
+    if admission.state["phase"] == "terminal" {
+        return Ok(match backend.lookup(command_id)? {
+            Some(prior)
+                if prior.command["command_sha256"] != prepared.command["command_sha256"] =>
+            {
+                refuse(id, Refusal::new("command_conflict", "turn"), None)
+            }
+            Some(prior) => {
+                let (seq, decision) = prior.ack.ok_or(StoreError)?;
+                decision.frame(id, command_id, seq)
+            }
+            None => refuse(id, Refusal::new("not_eligible", "turn"), None),
+        });
+    }
+
     let record = if let Some(prior) = backend.lookup(command_id)? {
-        if prior.command["command_sha256"] != prepared.command["command_sha256"]
-            || prior.ack.is_some()
-        {
+        if prior.command["command_sha256"] != prepared.command["command_sha256"] {
             return replay(backend, filter, id, command_id, &prepared, &prior);
         }
-        // A crash after recording requires the original verified stage.
-        if let Some((kind, value)) = &prepared.private {
-            let Some(stage) = prior.pending.as_ref() else {
-                return refused_ack(backend, filter, id, command_id, &prior.command);
-            };
-            if stage.kind != *kind
-                || stage.input_sha256 != digest(&canonical(value)?)
-                || !backend.check_stage(stage, value)?
+        if let Some((_, ack)) = &prior.ack {
+            let response = replay(backend, filter, id, command_id, &prepared, &prior)?;
+            if prior.disposition == Disposition::Pending
+                && let Ack::Accepted(result) = ack
+                && stage_matches(backend, &prior, &prepared)?
             {
-                return refused_ack(backend, filter, id, command_id, &prior.command);
+                let _pending_on_error = backend.recover_pending(&prior, &prepared.safe, result);
             }
+            return Ok(response);
+        }
+        if method == "turn/start" && backend.defer_start_ack() {
+            return Ok(refuse(id, Refusal::new("capability_missing", "turn"), None));
+        }
+        // A crash after recording requires the original verified stage.
+        if !stage_matches(backend, &prior, &prepared)? {
+            return refused_ack(backend, filter, id, command_id, &prior.command);
         }
         prior
     } else {
@@ -514,6 +643,23 @@ fn process(
         let _pending_on_error = backend.apply(&record, &prepared.safe, result);
     }
     Ok(ack.frame(id, command_id, ack_seq))
+}
+
+fn stage_matches(
+    backend: &mut impl Backend,
+    prior: &Record,
+    prepared: &Prepared,
+) -> Result<bool, StoreError> {
+    let Some((kind, value)) = &prepared.private else {
+        return Ok(prior.pending.is_none());
+    };
+    let Some(stage) = prior.pending.as_ref() else {
+        return Ok(false);
+    };
+    if stage.kind != *kind || stage.input_sha256 != digest(&canonical(value)?) {
+        return Ok(false);
+    }
+    backend.check_stage(stage, value)
 }
 
 fn refused_ack(

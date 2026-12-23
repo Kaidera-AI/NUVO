@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use nuvo_cortex::{
-    Claim, CortexError, CortexV2, EvidenceArtifact, ReceiptProof, ScopedCortex, ScopedRow,
+    Claim, CortexError, CortexV2, EvidenceArtifact, MutationGate, ReceiptProof, ScopedCortex,
+    ScopedRow,
 };
 
 use crate::{RunMode, WorkLoop};
@@ -23,7 +24,7 @@ pub struct PreparedReturn {
     pub key: String,
 }
 
-/// Engine/journal seam for direct execution. Staged W3a exercises it with a
+/// Engine/journal seam for direct execution. The tests exercise it with a
 /// test double. A real driver must have an admitted binding before preparing
 /// any claim or releasing work to a model.
 pub trait RunDriver {
@@ -33,9 +34,13 @@ pub trait RunDriver {
     /// Recovery of an uncertain prior mutation belongs to its durable run.
     fn prepare_claim(&mut self, row: &ScopedRow) -> Result<PreparedClaim, Self::Error>;
 
+    fn claim_gate(&self) -> impl MutationGate {}
+
     /// Commit the verified claim before releasing a turn. Seal the filtered
     /// receipt and commit the return intent before exposing this result.
     fn execute_claimed(&mut self, claim: &Claim) -> Result<PreparedReturn, Self::Error>;
+
+    fn return_gate(&self) -> impl MutationGate {}
 
     /// Append the confirmed return observation after authoritative readback.
     fn record_confirmed(&mut self, claim: &Claim, proof: &ReceiptProof) -> Result<(), Self::Error>;
@@ -100,7 +105,12 @@ impl<T: CortexV2, D: RunDriver> WorkLoop for DirectLoop<T, D> {
             .map_err(LoopError::Driver)?;
         let claim = self
             .cortex
-            .claim(&offer, &requested.run_id, &requested.key)
+            .claim_with_gate(
+                &offer,
+                &requested.run_id,
+                &requested.key,
+                &self.driver.claim_gate(),
+            )
             .map_err(LoopError::Cortex)?;
         let result = self
             .driver
@@ -111,7 +121,13 @@ impl<T: CortexV2, D: RunDriver> WorkLoop for DirectLoop<T, D> {
         }
         let proof = self
             .cortex
-            .return_and_readback(&claim, &result.artifact, result.size, &result.key)
+            .return_and_readback_with_gate(
+                &claim,
+                &result.artifact,
+                result.size,
+                &result.key,
+                &self.driver.return_gate(),
+            )
             .map_err(LoopError::Cortex)?;
         self.driver
             .record_confirmed(&claim, &proof)

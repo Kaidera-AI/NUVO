@@ -3,9 +3,13 @@
 
 use std::{
     fs,
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -121,30 +125,199 @@ fn direct_command_without_an_admitted_backend_refuses() {
 }
 
 #[test]
-fn incompatible_chosen_model_is_refused_before_creating_run_state() {
+fn chat_profile_launches_with_a_slash_qualified_requested_model() {
     let temp = root();
     let base = temp.path().canonicalize().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider = thread::spawn(move || answer_chat_request(listener));
+
+    let result = run_chat_profile(&base, &endpoint, "vendor/model");
+    let request = provider.join().unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(request.unwrap()["model"], "vendor/model");
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(receipt["outcome"], "completed");
+    assert_eq!(
+        receipt["model_calls"][0]["chosen_model"]["model"],
+        "vendor/model"
+    );
+    assert_eq!(
+        receipt["model_calls"][0]["served_model"]["model"],
+        "served-chat-v1"
+    );
+}
+
+#[test]
+fn malformed_chat_model_is_refused_before_creating_run_state() {
+    let temp = root();
+    let base = temp.path().canonicalize().unwrap();
+    for model in [
+        "vendor/../model",
+        "vendor/./model",
+        "vendor//model",
+        "vendor/",
+        "/model",
+        "vendor/model name",
+        "vendor/model\n",
+    ] {
+        let result = run_chat_profile(&base, "http://127.0.0.1:9/v1", model);
+        assert_eq!(result.status.code(), Some(3), "{model:?}");
+        assert_eq!(result.stderr, b"invalid_run_profile\n", "{model:?}");
+        assert!(!base.join("new-state").exists(), "{model:?}");
+    }
+}
+
+fn run_chat_profile(base: &Path, endpoint: &str, model: &str) -> Output {
     let state = base.join("new-state");
     let profile = base.join("profile.json");
-    fs::write(&profile, serde_json::json!({
-        "schema_version":1, "workspace":base, "journal_root":state,
-        "provider_catalogue":{"slots":[{
-            "id":"fixture", "provider":"fixture", "wire":"openai-chat-completions",
-            "base_url":"http://127.0.0.1:9/v1", "models":["gateway/Qualified"], "auth":"loopback-without-key"
-        }]}, "slot":"fixture", "requested_model":"gateway/Qualified",
-        "read":[{"file":"task.txt"}]
-    }).to_string()).unwrap();
+    fs::write(
+        &profile,
+        serde_json::json!({
+            "schema_version":1, "workspace":base, "journal_root":state,
+            "provider_catalogue":{"slots":[{
+                "id":"fixture", "provider":"fixture", "wire":"openai-chat-completions",
+                "base_url":endpoint, "models":[model], "auth":"loopback-without-key"
+            }]}, "slot":"fixture", "requested_model":model,
+            "read":[{"file":"task.txt"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(base.join("task.txt"), "Synthetic standalone task").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_nuvo"))
+    Command::new(env!("CARGO_BIN_EXE_nuvo"))
         .args(["run", "--task", "task.txt", "--config"])
         .arg(profile)
         .env_clear()
         .output()
+        .unwrap()
+}
+
+fn answer_chat_request(listener: TcpListener) -> Option<Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("chat fixture accept: {err}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap(); // A Mac hands it down from the listener.
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    assert_eq!(result.status.code(), Some(3));
-    assert_eq!(result.stderr, b"invalid_run_profile\n");
-    assert!(!state.exists());
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("POST /v1/chat/completions "));
+    let mut length = 0;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut request = vec![0; length];
+    reader.read_exact(&mut request).unwrap();
+    let response = include_str!("../../nuvo-provider/tests/fixtures/chat-completions.json");
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+    Some(serde_json::from_slice(&request).unwrap())
+}
+
+#[test]
+fn managed_profile_refuses_a_wrong_digest_before_calling_the_provider() {
+    let digest = "ba68ac9d1efd395e7e568127324fc9bffa2c1292b2816f20e5a93cd8e299b04a";
+    let wrong_leaf = root();
+    let result = run_managed_profile(
+        wrong_leaf.path(),
+        &format!("seat/source/fixture/{}", "0".repeat(64)),
+        digest,
+    );
+    assert_managed_profile_refusal(result, wrong_leaf.path(), "skill_digest_mismatch");
+
+    let wrong_bytes = root();
+    let path = format!("seat/source/fixture/{digest}");
+    let placement = wrong_bytes.path().join(&path);
+    fs::create_dir_all(&placement).unwrap();
+    let body = placement.join("SKILL.md");
+    // Mismatched bytes must be refused before UTF-8 decoding the skill text.
+    fs::write(&body, [0xff]).unwrap();
+    fs::set_permissions(&body, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&placement, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = run_managed_profile(wrong_bytes.path(), &path, digest);
+    fs::set_permissions(&placement, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_managed_profile_refusal(result, wrong_bytes.path(), "skill_digest_mismatch");
+}
+
+#[test]
+fn managed_profile_refuses_a_missing_placement_without_fallback() {
+    let temp = root();
+    let digest = "ba68ac9d1efd395e7e568127324fc9bffa2c1292b2816f20e5a93cd8e299b04a";
+    let path = format!("seat/source/fixture/{digest}");
+    let placement = temp.path().join(&path);
+    fs::create_dir_all(&placement).unwrap();
+    let body = placement.join("SKILL.md");
+    fs::write(&body, "# Skill\n").unwrap();
+    fs::set_permissions(&body, fs::Permissions::from_mode(0o444)).unwrap();
+    let alternate = temp.path().join(format!("seat/alternate/fixture/{digest}"));
+    fs::create_dir_all(alternate.parent().unwrap()).unwrap();
+    fs::rename(&placement, &alternate).unwrap();
+    fs::set_permissions(&alternate, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = run_managed_profile(temp.path(), &path, digest);
+    fs::set_permissions(&alternate, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_managed_profile_refusal(result, temp.path(), "skill_root_missing");
+}
+
+fn run_managed_profile(base: &Path, path: &str, digest: &str) -> Output {
+    let base = base.canonicalize().unwrap();
+    let profile = base.join("profile.json");
+    fs::write(base.join("task.txt"), "Synthetic standalone task").unwrap();
+    fs::write(&profile, serde_json::json!({
+        "schema_version":1, "workspace":base, "journal_root":base.join("state"),
+        "provider_catalogue":{"slots":[{
+            "id":"fixture", "provider":"fixture", "wire":"openai-chat-completions",
+            "base_url":"http://127.0.0.1:9/v1", "models":["fixture"], "auth":"loopback-without-key"
+        }]}, "slot":"fixture", "requested_model":"fixture",
+        "read":[{"file":"task.txt"},{"tree":"seat"}],
+        "skills_root_ref":{"path":path, "bundle_sha256":digest}
+    }).to_string()).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_nuvo"))
+        .args(["run", "--task", "task.txt", "--config"])
+        .arg(profile)
+        .env_clear()
+        .output()
+        .unwrap()
+}
+
+fn assert_managed_profile_refusal(result: Output, base: &Path, code: &str) {
+    assert_eq!(result.status.code(), Some(1), "{:?}", result.stderr);
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(receipt["outcome"], "failed");
+    assert_eq!(receipt["model_calls"], serde_json::json!([]));
+    assert_eq!(receipt["skills_loaded"], serde_json::json!([]));
+    assert_eq!(receipt["refusals"][0]["refusal"]["code"], code);
+    assert_eq!(receipt["refusals"][0]["refusal"]["stage"], "skill");
+    let base = base.canonicalize().unwrap();
+    assert!(
+        !String::from_utf8(result.stdout)
+            .unwrap()
+            .contains(base.to_str().unwrap())
+    );
 }
 
 #[test]

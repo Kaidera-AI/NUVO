@@ -1,0 +1,78 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 13,
+    "method": "thread/start",
+    "params": {
+      "operation": "start",
+      "command_id": "thread-13",
+      "identity": {
+        "mode": "kos-integrated",
+        "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+        "project_id": "fixture",
+        "worker": "agent@fixture",
+        "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+        "admission_id": "kos-fixture",
+        "binding_generation": 6
+      },
+      "claim": {
+        "cortex_round": 1,
+        "claim_incarnation": 1,
+        "claimant": "agent@fixture"
+      },
+      "scope": {
+        "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "provider_slot": "fixture",
+        "provider_credential_ref": "loopback-without-key",
+        "read_set": [
+          "seat/source/fixture/4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07",
+          "task.txt"
+        ],
+        "write_set": []
+      },
+      "capabilities": {
+        "bootstrap_nonce": "01890abc-def0-7123-8abc-1234567890ab",
+        "required": {
+          "protocol_range": {
+            "min": 1,
+            "max": 1
+          },
+          "signals": [
+            "turn/completed",
+            "turn/started"
+          ],
+          "tool_schema_digests": [],
+          "skill_digests": [
+            {
+              "slug": "fixture",
+              "sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+            }
+          ],
+          "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "scope_sha256": "59987824b156cf15cc0c1bb6ec7687d050df32a1a6e543cced40747d884a300b",
+          "sandbox_profile": {
+            "id": "fixture",
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "supports": {
+            "resume_owned_journal": true,
+            "portable_import": false,
+            "effort_changes": false,
+            "provider_changes": false
+          }
+        },
+        "expected_build": {
+          "version": "0.1.0",
+          "commit": "0123456789012345678901234567890123456789"
+        }
+      }
+    }
+  },
+  "expected": {
+    "refusal_code": "stale_binding",
+    "provider_dispatches": 0,
+    "tool_dispatches": 0
+  }
+}

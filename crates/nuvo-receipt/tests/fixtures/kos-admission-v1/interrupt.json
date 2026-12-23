@@ -1,0 +1,35 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "turn/interrupt",
+    "params": {
+      "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+      "binding_generation": 7,
+      "command_id": "revoke-fixture",
+      "turn_id": "turn-fixture",
+      "reason": "security_revoke"
+    }
+  },
+  "input_state": {
+    "provider_call": "in_flight",
+    "next_dispatches": [
+      "model_call",
+      "file_read"
+    ]
+  },
+  "fake_clock_ms": {
+    "issued": 0,
+    "kos_received": 30000,
+    "nuvo_durable_acceptance": 35000,
+    "last_new_dispatch": 34999
+  },
+  "expected": {
+    "new_dispatches_after_durable_acceptance": 0,
+    "ack_event": "run_stopped",
+    "outcome": "interrupted",
+    "stop_reason": "security_revoke"
+  }
+}

@@ -18,6 +18,8 @@ engine-fixture = []
 
 [dependencies]
 base64 = "0.22"
+libc = "0.2"
+nuvo-chat = { path = "../nuvo-chat" }
 nuvo-cortex = { path = "../nuvo-cortex" }
 nuvo-engine = { path = "../nuvo-engine" }
 nuvo-guard = { path = "../nuvo-guard" }
@@ -27,11 +29,12 @@ nuvo-provider = { path = "../nuvo-provider" }
 nuvo-receipt = { path = "../nuvo-receipt" }
 nuvo-secrets = { path = "../nuvo-secrets" }
 nuvo-tools = { path = "../nuvo-tools" }
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["fs", "net", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_json_canonicalizer = "0.4.1"
 sha2 = "0.10"
+time = { version = "0.3", features = ["parsing"] }
 uuid = { version = "1.29", features = ["v7"] }
 
 [dev-dependencies]

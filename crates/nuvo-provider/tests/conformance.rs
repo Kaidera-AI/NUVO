@@ -367,12 +367,39 @@ fn invalid_or_missing_served_name_has_no_fallback_or_success_metadata() {
 }
 
 #[test]
-fn chosen_and_served_model_grammar_are_checked_separately() {
+fn chosen_model_accepts_qualified_ids_and_keeps_its_length_limit() {
     assert!(nuvo_provider::is_chosen_model_id("requested.v1:rev"));
-    assert!(!nuvo_provider::is_chosen_model_id("gateway/Qualified"));
+    assert!(nuvo_provider::is_chosen_model_id("gateway/Qualified"));
+    assert!(nuvo_provider::is_chosen_model_id(
+        "gateway/vendor/model:rev"
+    ));
+    assert!(nuvo_provider::is_chosen_model_id(&"m".repeat(128)));
     assert!(!nuvo_provider::is_chosen_model_id(&"m".repeat(129)));
     let reply = chat_with_served_model(Some(json!("gateway/Qualified"))).unwrap();
     assert_eq!(reply.receipt_model(), Some("gateway/Qualified"));
+}
+
+#[test]
+fn catalogue_and_chosen_model_reject_malformed_segments() {
+    for model in [
+        "vendor/../model",
+        "vendor/./model",
+        "vendor//model",
+        "vendor/",
+    ] {
+        let data = json!({"slots":[{
+            "id":"fixture", "provider":"fixture", "wire":"openai-chat-completions",
+            "base_url":"http://127.0.0.1:9/v1", "models":[model], "auth":"loopback-without-key"
+        }]});
+        assert!(!nuvo_provider::is_chosen_model_id(model), "{model:?}");
+        assert!(
+            matches!(
+                Catalogue::from_json(data.to_string().as_bytes()),
+                Err(Refusal::InvalidCatalogue)
+            ),
+            "{model:?}"
+        );
+    }
 }
 
 #[test]

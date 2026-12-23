@@ -22,8 +22,10 @@ struct Validators {
     rpc: Validator,
 }
 
-static VALIDATORS: LazyLock<Option<Validators>> = LazyLock::new(|| {
-    let event: Value = serde_json::from_str(EVENTS).ok()?;
+static VALIDATORS: LazyLock<Option<Validators>> =
+    LazyLock::new(|| validators(serde_json::from_str(EVENTS).ok()?));
+
+fn validators(event: Value) -> Option<Validators> {
     let receipt: Value = serde_json::from_str(RECEIPT).ok()?;
     let rpc: Value = serde_json::from_str(RPC).ok()?;
     let state: Value = serde_json::from_str(STATE).ok()?;
@@ -50,7 +52,7 @@ static VALIDATORS: LazyLock<Option<Validators>> = LazyLock::new(|| {
         receipt: options.build(&receipt).ok()?,
         rpc: options.build(&rpc).ok()?,
     })
-});
+}
 
 pub(super) fn valid_event(value: &Value) -> bool {
     VALIDATORS.as_ref().is_some_and(|v| v.event.is_valid(value))
@@ -70,4 +72,34 @@ pub fn valid_receipt(value: &Value) -> bool {
 
 pub fn valid_rpc(value: &Value) -> bool {
     VALIDATORS.as_ref().is_some_and(|v| v.rpc.is_valid(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archived_bundle_refuses_slash_qualified_rpc_and_receipt() {
+        // The chosen-model property is the only schema delta from NUVO 8d6d9a35.
+        let mut event: Value = serde_json::from_str(EVENTS).unwrap();
+        event["$defs"]["model"]["properties"]["model"] = json!({"$ref":"#/$defs/id"});
+        let archived = validators(event).unwrap();
+        let admission: Value = serde_json::from_str(include_str!(
+            "../../nuvo-receipt/tests/fixtures/kos-admission-v1/admitted-turn.json"
+        ))
+        .unwrap();
+        let mut frame = admission["requests"]["turn_start"].clone();
+        let mut receipt: Value =
+            serde_json::from_str(include_str!("../../nuvo-loop/tests/fixtures/receipt.json"))
+                .unwrap();
+        assert!(archived.rpc.is_valid(&frame) && valid_rpc(&frame));
+        assert!(archived.receipt.is_valid(&receipt) && valid_receipt(&receipt));
+
+        frame["params"]["chosen_model"]["model"] = json!("vendor/model");
+        receipt["model_calls"][0]["chosen_model"]["model"] = json!("vendor/model");
+        assert!(valid_rpc(&frame));
+        assert!(valid_receipt(&receipt));
+        assert!(!archived.rpc.is_valid(&frame));
+        assert!(!archived.receipt.is_valid(&receipt));
+    }
 }

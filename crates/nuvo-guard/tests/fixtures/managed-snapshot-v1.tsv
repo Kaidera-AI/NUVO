@@ -1,0 +1,9 @@
+# Shared KOS/NUVO managed snapshot fixture, v1.
+# Directories including root have mode 0555; SKILL.md has mode 0444 and exact ASCII bytes "verified" with no newline.
+# Accepted bundle_sha256: 4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07
+# Each refusal is PathEscape for NUVO; the accepted digest is pinned before adding extras.
+# Columns: case, outcome, regular files, explicit subdirectories. Lists are comma separated; "-" is empty.
+accepted	accept	SKILL.md	-
+extra-empty	refuse	SKILL.md	extra
+empty-root	refuse	-	-
+nested-empty	refuse	SKILL.md	extra,extra/inner

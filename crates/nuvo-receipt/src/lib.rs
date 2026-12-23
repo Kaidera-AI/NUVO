@@ -12,9 +12,10 @@ use nuvo_secrets::{ExclusionFilter, FilterError, Sink};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use project::has_unsettled_model_dispatch;
 pub use recovery::{
-    CommittedEvidence, EvidenceReader, IntegratedTerminal, RecoveryError, recover_direct,
-    recover_direct_in_window, recover_integrated,
+    CommittedEvidence, EvidenceReader, IntegratedTerminal, PendingReturn, RecoveryError,
+    reconcile_direct_return, recover_direct, recover_direct_in_window, recover_integrated,
 };
 
 pub struct SealedReceipt {
@@ -95,12 +96,52 @@ impl From<FilterError> for ReceiptError {
 /// immutable receipt. The caller retains the run lease during the whole operation.
 pub fn seal(writer: &mut Writer, timestamp: &str) -> Result<SealedReceipt, ReceiptError> {
     writer.ensure_healthy()?;
-    let events = writer.events();
+    let (expected, found_seal) = terminal_prefix(writer.events(), writer.filter())?;
+    let existing = writer.read_receipt()?;
+    if let Some(bytes) = existing {
+        verify_bytes(&bytes, &expected, writer.filter())?;
+        if !found_seal {
+            writer.store_receipt(&bytes)?;
+            writer.append_fact("nuvo", "receipt_sealed", timestamp, expected.reference())?;
+        }
+        return Ok(SealedReceipt {
+            canonical_json: bytes,
+            ..expected
+        });
+    }
+    if found_seal {
+        return Err(ReceiptError::SealConflict);
+    }
+
+    writer.store_receipt(&expected.canonical_json)?;
+    writer.append_fact("nuvo", "receipt_sealed", timestamp, expected.reference())?;
+    Ok(expected)
+}
+
+/// Verify existing receipt bytes and their committed seal without repairing storage.
+pub fn verify_sealed_prefix(
+    events: &[Value],
+    bytes: &[u8],
+    filter: &ExclusionFilter,
+) -> Result<SealedReceipt, ReceiptError> {
+    validate_records(events, filter)?;
+    let (expected, found_seal) = terminal_prefix(events, filter)?;
+    if !found_seal {
+        return Err(ReceiptError::SealConflict);
+    }
+    verify_bytes(bytes, &expected, filter)?;
+    Ok(expected)
+}
+
+fn terminal_prefix(
+    events: &[Value],
+    filter: &ExclusionFilter,
+) -> Result<(SealedReceipt, bool), ReceiptError> {
     let terminal = events
         .iter()
         .position(|event| event["event"] == "run_terminal")
         .ok_or(ReceiptError::TerminalEvidence)?;
-    let expected = project::project(&events[..=terminal], writer.filter())?;
+    let expected = project::project(&events[..=terminal], filter)?;
     let mut found_seal = false;
     for event in &events[terminal + 1..] {
         match event["event"].as_str() {
@@ -127,32 +168,23 @@ pub fn seal(writer: &mut Writer, timestamp: &str) -> Result<SealedReceipt, Recei
         }
     }
 
-    let existing = writer.read_receipt()?;
-    if let Some(bytes) = existing {
-        let value = parse_unique(&bytes).ok_or(ReceiptError::SealConflict)?;
-        writer.filter().check_value(Sink::Receipt, &value)?;
-        if bytes != expected.canonical_json
-            || !valid_receipt(&value)
-            || <[u8; 32]>::from(Sha256::digest(&bytes)) != expected.sha256
-        {
-            return Err(ReceiptError::SealConflict);
-        }
-        if !found_seal {
-            writer.store_receipt(&bytes)?;
-            writer.append_fact("nuvo", "receipt_sealed", timestamp, expected.reference())?;
-        }
-        return Ok(SealedReceipt {
-            canonical_json: bytes,
-            ..expected
-        });
-    }
-    if found_seal {
+    Ok((expected, found_seal))
+}
+
+fn verify_bytes(
+    bytes: &[u8],
+    expected: &SealedReceipt,
+    filter: &ExclusionFilter,
+) -> Result<(), ReceiptError> {
+    let value = parse_unique(bytes).ok_or(ReceiptError::SealConflict)?;
+    filter.check_value(Sink::Receipt, &value)?;
+    if bytes != expected.canonical_json
+        || !valid_receipt(&value)
+        || <[u8; 32]>::from(Sha256::digest(bytes)) != expected.sha256
+    {
         return Err(ReceiptError::SealConflict);
     }
-
-    writer.store_receipt(&expected.canonical_json)?;
-    writer.append_fact("nuvo", "receipt_sealed", timestamp, expected.reference())?;
-    Ok(expected)
+    Ok(())
 }
 
 /// Verify the proposed terminal prefix before committing the terminal fact.

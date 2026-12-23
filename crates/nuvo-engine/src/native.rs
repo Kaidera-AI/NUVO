@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     time::{Duration, Instant},
 };
@@ -11,7 +12,7 @@ use nuvo_journal::{JournalError, Writer};
 use nuvo_provider::{ModelResponse, Provider, Refusal, WireFormat};
 use nuvo_receipt::{FinishOutcome, ReceiptError, SealedReceipt, finish_in_window};
 use nuvo_secrets::Sink;
-use nuvo_skills::{LoadedSkill, SkillRoot};
+use nuvo_skills::{LoadedSkill, SkillRoot, SkillSource};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -39,7 +40,53 @@ pub struct RunInput<'a> {
 pub enum RunOutcome {
     Completed(SealedReceipt),
     Failed(SealedReceipt),
+    Stopped(SealedReceipt),
     Parked,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StopReason {
+    Operator,
+    SecurityRevoke,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::SecurityRevoke => "security_revoke",
+        }
+    }
+}
+
+pub struct StopRequest {
+    pub reason: StopReason,
+    pub command_sha256: Option<String>,
+}
+
+/// Control for the currently owned turn. Closing the control and reading its
+/// last request must be one operation, so a stop cannot race normal settlement.
+pub trait RunStop {
+    fn start(&self, writer: &Writer, turn: &str) -> Result<(), EngineError>;
+    fn record_start(&self, writer: &mut Writer, turn: &str) -> Result<(), EngineError> {
+        self.start(writer, turn)
+    }
+    fn before_model(
+        &self,
+        _writer: &mut Writer,
+        _turn: &str,
+        _call: &str,
+    ) -> Result<bool, EngineError> {
+        Ok(true)
+    }
+    fn take_pending(&self, _writer: &Writer) -> Result<Option<StopRequest>, EngineError> {
+        Ok(None)
+    }
+    fn allows_dispatch(&self) -> bool;
+    fn finish(&self, writer: &Writer) -> Result<Option<StopRequest>, EngineError>;
+    fn acknowledge(&self, _sequence: u64) -> Result<(), EngineError> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -89,7 +136,7 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         input: RunInput<'_>,
         remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, None, remaining)
+        self.run_task(writer, input, None, remaining, None)
     }
 
     /// The admission must supply the trusted root, lock digest and named slug.
@@ -101,39 +148,78 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         trusted_root: Option<SkillRoot<'_>>,
         slug: &str,
     ) -> Result<RunOutcome, EngineError> {
-        self.run_task(writer, input, Some((trusted_root, slug)), &|| {
-            Some(Duration::MAX)
-        })
+        self.run_with_skill_source_in_window(
+            writer,
+            input,
+            SkillSource::Legacy(trusted_root),
+            slug,
+            &|| Some(Duration::MAX),
+        )
+    }
+
+    pub fn run_with_skill_source_in_window(
+        &mut self,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        source: SkillSource<'_>,
+        slug: &str,
+        remaining: &dyn Fn() -> Option<Duration>,
+    ) -> Result<RunOutcome, EngineError> {
+        self.run_task(writer, input, Some((source, slug)), remaining, None)
+    }
+
+    pub fn run_controlled(
+        &mut self,
+        writer: &mut Writer,
+        input: RunInput<'_>,
+        skill: Option<(SkillSource<'_>, &str)>,
+        remaining: &dyn Fn() -> Option<Duration>,
+        stop: &dyn RunStop,
+    ) -> Result<RunOutcome, EngineError> {
+        self.run_task(writer, input, skill, remaining, Some(stop))
     }
 
     fn run_task(
         &mut self,
         writer: &mut Writer,
         input: RunInput<'_>,
-        skill: Option<(Option<SkillRoot<'_>>, &str)>,
+        skill: Option<(SkillSource<'_>, &str)>,
         remaining: &dyn Fn() -> Option<Duration>,
+        stop: Option<&dyn RunStop>,
     ) -> Result<RunOutcome, EngineError> {
         let within_window = || remaining().is_some();
         let run_started = Instant::now();
         if !within_window() || !prepare(writer, &input, &within_window)? {
             return hold(writer, json!({"code":"work_held","stage":"turn"}));
         }
-        let (pin, body) = if let Some((root, slug)) = skill {
-            match nuvo_skills::load(self.gateway.guard(), root, slug, writer.filter()) {
-                Ok(LoadedSkill { sha256, body }) => {
+        if let Some(stop) = stop {
+            stop.record_start(writer, input.turn_id)?;
+        }
+        let dispatch_window = || remaining().filter(|_| stop.is_none_or(RunStop::allows_dispatch));
+        let (pin, body, verified_bundle) = if let Some((root, slug)) = skill {
+            let bundle_pin = match &root {
+                SkillSource::Managed(source) => Some(source.bundle_sha256),
+                SkillSource::Legacy(_) => None,
+            };
+            match nuvo_skills::load_from(self.gateway.guard(), root, slug, writer.filter()) {
+                Ok((LoadedSkill { sha256, body }, verified_bundle)) => {
                     record(
                         writer,
                         "input_recorded",
                         json!({"kind":"skill","input_id":Uuid::now_v7().to_string(),"sha256":sha256}),
                     )?;
+                    let sha256 = bundle_pin.map_or(sha256, str::to_owned);
                     record(
                         writer,
                         "skill_loaded",
                         json!({"task_id":input.task_id,"slug":slug,"sha256":sha256}),
                     )?;
-                    (Some((slug, sha256)), Some(body))
+                    (Some((slug, sha256)), Some(body), verified_bundle)
                 }
                 Err(refusal) => {
+                    if let Some((control, request)) = finish_stop(stop, writer)? {
+                        return stopped(writer, input.turn_id, control, request, run_started);
+                    }
                     return failed(
                         writer,
                         input.turn_id,
@@ -145,23 +231,49 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 }
             }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
+        let early_stop = RefCell::new(None);
         let outcome = {
+            let guard = verified_bundle
+                .map(|bundle| self.gateway.guard().clone().with_verified_bundle(bundle));
             let mut conversation = Conversation::new(input.wire, input.task, body);
-            self.drive(writer, &input, &mut conversation, remaining)
+            self.drive(
+                writer,
+                &input,
+                &mut conversation,
+                guard.as_ref(),
+                &dispatch_window,
+                &within_window,
+                stop,
+                &early_stop,
+            )
+        };
+        let early_stop = early_stop.into_inner();
+        let stop_request = if early_stop.is_some() {
+            None
+        } else {
+            finish_stop(stop, writer)?
         };
         if let Some((slug, sha256)) = pin {
-            let reason = match &outcome {
-                Ok(TurnResult::Completed) => "task_completed",
-                Ok(TurnResult::Failed(_, _)) => "task_failed",
-                Ok(TurnResult::Parked(_, _)) | Err(_) => "interrupted",
+            let reason = match (&stop_request, &early_stop, &outcome) {
+                (None, None, Ok(TurnResult::Completed)) => "task_completed",
+                (None, None, Ok(TurnResult::Failed(_, _))) => "task_failed",
+                _ => "interrupted",
             };
             record_skill_drop(writer, input.task_id, slug, &sha256, reason)?;
         }
 
+        if let Some(result) = early_stop {
+            result?;
+            outcome?;
+            return finish_interrupted(writer, input.turn_id, run_started);
+        }
         let outcome = outcome?;
+        if let Some((control, request)) = stop_request {
+            return stopped(writer, input.turn_id, control, request, run_started);
+        }
         if !within_window() && !matches!(&outcome, TurnResult::Parked(_, _)) {
             return park(writer, input.turn_id, "work_held", "turn");
         }
@@ -196,28 +308,104 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
         writer: &mut Writer,
         input: &RunInput<'_>,
         conversation: &mut Conversation,
+        managed_guard: Option<&WorkspaceGuard>,
         remaining: &dyn Fn() -> Option<Duration>,
+        effects_authorized: &dyn Fn() -> bool,
+        stop: Option<&dyn RunStop>,
+        early_stop: &RefCell<Option<Result<(), EngineError>>>,
     ) -> Result<TurnResult, EngineError> {
         let within_window = || remaining().is_some();
         let mut call_no = 0;
         for index in 1..=MAX_MODEL_CALLS {
             let model_call_id = format!("model-{index}");
-            let req = conversation.request();
-            let call_started = Instant::now();
-            let response = match self.gateway.model(writer, input, &req, remaining) {
-                Ok(Some(response)) => response,
-                Ok(None) => return Ok(TurnResult::Parked("work_held", "provider")),
-                Err(JournalError::Filter(_)) => {
-                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
-                }
-                Err(error) => return Err(error.into()),
+            if let Some(stop) = stop
+                && !stop.before_model(writer, input.turn_id, &model_call_id)?
+            {
+                return Ok(TurnResult::Parked("work_held", "provider"));
+            }
+            writer.ensure_healthy()?;
+            let bytes = match writer
+                .filter()
+                .encode(Sink::Journal, &conversation.request())
+            {
+                Ok(bytes) => bytes,
+                Err(_) => return Ok(TurnResult::Parked("provider_protocol", "provider")),
             };
-            if !within_window() {
+            let integrated = writer.identity()["mode"] == "kos-integrated";
+            let admitted_window = if integrated { remaining() } else { None };
+            let call_started = Instant::now();
+            let response = {
+                let writer = RefCell::new(&mut *writer);
+                let observe = || {
+                    if !integrated {
+                        return remaining();
+                    }
+                    if let Some(accepted) = early_stop.borrow().as_ref() {
+                        return if accepted.is_ok() && effects_authorized() {
+                            admitted_window?.checked_sub(call_started.elapsed())
+                        } else {
+                            None
+                        };
+                    }
+                    if let Some(window) = remaining() {
+                        return Some(window);
+                    }
+                    let stop = stop?;
+                    let request = {
+                        let writer = writer.borrow();
+                        stop.take_pending(&writer)
+                    };
+                    let acknowledgement = match request {
+                        Ok(Some(request)) => {
+                            let mut writer = writer.borrow_mut();
+                            acknowledge_stop(&mut writer, input.turn_id, stop, request)
+                                .and_then(|()| {
+                                    record(&mut writer, "run_status_changed", json!({
+                                        "phase":"held", "reason":refusal(input.turn_id, "work_held", "provider")
+                                    }))
+                                })
+                        }
+                        Ok(None) => return None,
+                        Err(error) => Err(error),
+                    };
+                    let acknowledged = acknowledgement.is_ok();
+                    early_stop.replace(Some(acknowledgement));
+                    if acknowledged {
+                        admitted_window?.checked_sub(call_started.elapsed())
+                    } else {
+                        None
+                    }
+                };
+                self.gateway.model(input, &bytes, remaining, &observe)
+            };
+            let Some(response) = response else {
+                return Ok(TurnResult::Parked("work_held", "provider"));
+            };
+            let settlement_only = early_stop.borrow().is_some() || !within_window();
+            if settlement_only && (!integrated || response.is_err()) {
+                if !integrated && effects_authorized() {
+                    record(
+                        writer,
+                        "model_settled",
+                        json!({"turn_id":input.turn_id,"model_call_id":model_call_id,
+                            "outcome":"interrupted","elapsed_ms":elapsed_ms(call_started)}),
+                    )?;
+                }
                 return Ok(TurnResult::Parked("work_held", "provider"));
             }
             let elapsed = elapsed_ms(call_started);
             let response = match response {
                 Ok(response) => response,
+                Err(Refusal::TransportUncertain) if integrated => {
+                    return Ok(TurnResult::Parked("work_held", "provider"));
+                }
+                Err(
+                    Refusal::Protocol
+                    | Refusal::ResponseUnverified
+                    | Refusal::UnrecordableServedModel,
+                ) if integrated => {
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
+                }
                 Err(Refusal::WindowExpired) => {
                     return Ok(TurnResult::Parked("work_held", "provider"));
                 }
@@ -244,6 +432,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             };
 
             if response.wire != input.wire || response.provider != input.provider {
+                if integrated || settlement_only {
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
+                }
                 fail_model(
                     writer,
                     input.turn_id,
@@ -254,6 +445,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                 return Ok(TurnResult::Parked("provider_protocol", "provider"));
             }
             let Some(served) = response.receipt_model() else {
+                if integrated || settlement_only {
+                    return Ok(TurnResult::Parked("provider_protocol", "provider"));
+                }
                 fail_model(
                     writer,
                     input.turn_id,
@@ -272,6 +466,9 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             match writer.append_fact("nuvo", "model_settled", &utc_now()?, data) {
                 Ok(_) => {}
                 Err(JournalError::Filter(_) | JournalError::InvalidEvent) => {
+                    if integrated || settlement_only {
+                        return Ok(TurnResult::Parked("provider_protocol", "provider"));
+                    }
                     fail_model(
                         writer,
                         input.turn_id,
@@ -282,6 +479,10 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
                     return Ok(TurnResult::Parked("provider_protocol", "provider"));
                 }
                 Err(error) => return Err(error.into()),
+            }
+
+            if settlement_only {
+                return Ok(TurnResult::Parked("work_held", "provider"));
             }
 
             if writer
@@ -302,12 +503,13 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> NativeEngine<P> {
             for call in calls {
                 call_no += 1;
                 match self.gateway.tool(
+                    managed_guard,
                     writer,
                     input.turn_id,
                     call_no,
                     &utc_now()?,
                     call,
-                    &within_window,
+                    (&within_window, effects_authorized),
                 )? {
                     ToolStep::WindowClosed => return Ok(TurnResult::Parked("work_held", "tool")),
                     ToolStep::Uncertain => {
@@ -541,6 +743,101 @@ fn failed(
         FinishOutcome::ExpiredBeforeTerminal => park(writer, turn, "work_held", "turn"),
         FinishOutcome::ExpiredAfterTerminal => Ok(RunOutcome::Parked),
     }
+}
+
+fn finish_stop<'a>(
+    stop: Option<&'a dyn RunStop>,
+    writer: &Writer,
+) -> Result<Option<(&'a dyn RunStop, StopRequest)>, EngineError> {
+    match stop {
+        Some(stop) => Ok(stop.finish(writer)?.map(|request| (stop, request))),
+        None => Ok(None),
+    }
+}
+
+fn stopped(
+    writer: &mut Writer,
+    turn: &str,
+    control: &dyn RunStop,
+    request: StopRequest,
+    start: Instant,
+) -> Result<RunOutcome, EngineError> {
+    acknowledge_stop(writer, turn, control, request)?;
+    finish_interrupted(writer, turn, start)
+}
+
+fn acknowledge_stop(
+    writer: &mut Writer,
+    turn: &str,
+    control: &dyn RunStop,
+    request: StopRequest,
+) -> Result<(), EngineError> {
+    let mut data = json!({"turn_id":turn,"reason":request.reason.as_str()});
+    if let Some(digest) = request.command_sha256 {
+        data["command_sha256"] = json!(digest);
+    }
+    let sequence = writer.append_fact("nuvo", "run_stopped", &utc_now()?, data)?;
+    control.acknowledge(sequence)
+}
+
+/// Complete an already stopped integrated turn from its committed settlement facts.
+pub fn recover_stopped_integrated(writer: &mut Writer) -> Result<(), EngineError> {
+    if writer.identity()["mode"] != "kos-integrated"
+        || !writer
+            .events()
+            .iter()
+            .any(|event| event["event"] == "run_stopped")
+        || nuvo_receipt::has_unsettled_model_dispatch(writer.events())
+    {
+        return Ok(());
+    }
+    let now = utc_now()?;
+    if writer
+        .events()
+        .iter()
+        .any(|event| event["event"] == "run_terminal")
+    {
+        nuvo_receipt::recover_integrated(writer, &now).map_err(|_| EngineError::Authority)?;
+        return Ok(());
+    }
+    let accepted = writer
+        .events()
+        .iter()
+        .find(|event| event["event"] == "accepted")
+        .and_then(|event| event["timestamp"].as_str())
+        .ok_or(EngineError::Authority)?;
+    let started = OffsetDateTime::parse(accepted, &Rfc3339).map_err(|_| EngineError::Clock)?;
+    let ended = OffsetDateTime::parse(&now, &Rfc3339).map_err(|_| EngineError::Clock)?;
+    let elapsed = (ended - started)
+        .whole_milliseconds()
+        .clamp(0, i128::from(MAX_SAFE_INTEGER)) as u64;
+    reconcile_skill_drops(writer)?;
+    nuvo_receipt::finish(writer, &now, "interrupted", elapsed)?;
+    Ok(())
+}
+
+fn finish_interrupted(
+    writer: &mut Writer,
+    turn: &str,
+    start: Instant,
+) -> Result<RunOutcome, EngineError> {
+    if writer.identity()["mode"] == "kos-integrated"
+        && nuvo_receipt::has_unsettled_model_dispatch(writer.events())
+    {
+        if writer.events().last().is_some_and(|event| {
+            event["event"] == "run_status_changed" && event["data"]["phase"] == "held"
+        }) {
+            return Ok(RunOutcome::Parked);
+        }
+        return park(writer, turn, "work_held", "provider");
+    }
+    // Settlement uses the current journal lease and cannot authorize any effects.
+    Ok(RunOutcome::Stopped(nuvo_receipt::finish(
+        writer,
+        &utc_now()?,
+        "interrupted",
+        elapsed_ms(start),
+    )?))
 }
 
 fn park(

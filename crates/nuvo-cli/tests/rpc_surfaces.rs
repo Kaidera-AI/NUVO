@@ -9,6 +9,9 @@ use nuvo_cli::rpc::{
 use nuvo_secrets::ExclusionFilter;
 use serde_json::{Value, json};
 
+#[path = "support/integrated_start.rs"]
+mod integrated_start;
+
 const NONCE: &str = "01890abc-def0-7123-8abc-1234567890ab";
 const BUILD: &str = "0123456789012345678901234567890123456789";
 
@@ -56,7 +59,7 @@ fn binding() -> Admission {
         claim,
         state,
         effective,
-        build: json!({"version":"0.1.0","commit":BUILD}),
+        build: json!({"version":env!("CARGO_PKG_VERSION"),"commit":BUILD}),
         receipt: None,
         capability_digest: None,
     }

@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "identity": {
+    "mode": "kos-integrated",
+    "run_id": "01890abc-def0-7123-8abc-1234567890ae",
+    "project_id": "demo",
+    "worker": "fixture@demo",
+    "row_id": "01890abc-def0-7123-8abc-1234567890ac",
+    "admission_id": "admission-1",
+    "binding_generation": 1
+  },
+  "through_seq": 7,
+  "outcome": "failed",
+  "started_at": "2026-11-28T04:46:00Z",
+  "settled_at": "2026-11-28T04:46:00Z",
+  "elapsed_ms": 2,
+  "model_calls": [],
+  "tokens": {
+    "known_input_tokens": 0,
+    "known_output_tokens": 0,
+    "calls_without_usage": 0
+  },
+  "files_written": [],
+  "input_hashes": [
+    {
+      "kind": "task",
+      "input_id": "task-1",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "refusals": [
+    {
+      "seq": 6,
+      "refusal": {
+        "code": "skill_digest_mismatch",
+        "stage": "skill",
+        "turn_id": "turn-1"
+      }
+    }
+  ],
+  "observations": [
+    {"seq": 2, "timestamp": "2026-11-28T04:46:00Z", "kind": "accepted"},
+    {"seq": 4, "timestamp": "2026-11-28T04:46:00Z", "kind": "claimed"},
+    {"seq": 5, "timestamp": "2026-11-28T04:46:00Z", "kind": "turn_started"}
+  ],
+  "skills_loaded": [],
+  "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

@@ -327,6 +327,9 @@
             },
             "turn_id": {
               "$ref": "events.v1.json#/$defs/id"
+            },
+            "reason": {
+              "$ref": "events.v1.json#/$defs/stop-reason"
             }
           },
           "required": [
@@ -675,8 +678,11 @@
                         "skill_invalid_slug",
                         "skill_pin_missing",
                         "skill_pin_mismatch",
+                        "skill_root_missing",
+                        "skill_digest_mismatch",
                         "skill_path_denied",
                         "skill_load_failed",
+                        "credential_refused",
                         "provider_auth",
                         "provider_rate_limited",
                         "provider_unavailable",
@@ -687,7 +693,8 @@
                         "capability_mismatch",
                         "capability_missing",
                         "command_conflict",
-                        "input_unavailable"
+                        "input_unavailable",
+                        "settlement_evidence_missing"
                       ]
                     },
                     "stage": {

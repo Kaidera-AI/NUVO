@@ -31,41 +31,41 @@ impl<P: Provider<Response = ModelResponse, Error = Refusal>> Gateway<P> {
 
     pub fn model(
         &mut self,
-        writer: &Writer,
         input: &RunInput<'_>,
-        request: &Value,
+        bytes: &[u8],
         remaining: &dyn Fn() -> Option<Duration>,
-    ) -> Result<Option<Result<ModelResponse, Refusal>>, JournalError> {
-        writer.ensure_healthy()?;
-        let bytes = writer.filter().encode(Sink::Journal, request)?;
-        if remaining().is_none() {
-            return Ok(None);
-        }
-        Ok(Some(self.provider.respond(ModelRequest {
-            wire: input.wire,
-            model: input.requested_model,
-            input: &bytes,
-            remaining,
-        })))
+        observe: &dyn Fn() -> Option<Duration>,
+    ) -> Option<Result<ModelResponse, Refusal>> {
+        remaining()?;
+        Some(self.provider.respond_observed(
+            ModelRequest {
+                wire: input.wire,
+                model: input.requested_model,
+                input: bytes,
+                remaining,
+            },
+            observe,
+        ))
     }
 
     pub fn tool(
         &self,
+        managed_guard: Option<&WorkspaceGuard>,
         writer: &mut Writer,
         turn: &str,
         call_no: usize,
         timestamp: &str,
         call: Call,
-        within_window: &dyn Fn() -> bool,
+        window: (&dyn Fn() -> bool, &dyn Fn() -> bool),
     ) -> Result<ToolStep, JournalError> {
         invoke(
             writer,
-            &self.guard,
+            managed_guard.unwrap_or(&self.guard),
             turn,
             call_no,
             timestamp,
             call,
-            within_window,
+            window,
         )
     }
 }
@@ -87,7 +87,7 @@ fn invoke(
     call_no: usize,
     timestamp: &str,
     call: Call,
-    within_window: &dyn Fn() -> bool,
+    (within_window, effects_authorized): (&dyn Fn() -> bool, &dyn Fn() -> bool),
 ) -> Result<ToolStep, JournalError> {
     let id = format!("tool-{call_no}");
     let operation = name(call.tool.operation());
@@ -108,7 +108,9 @@ fn invoke(
         turn,
         call: &id,
         timestamp,
-        within_window,
+        // A stop prevents the next dispatch. An already dispatched tool can
+        // finish and confirm its own effect while its writer lease is valid.
+        within_window: effects_authorized,
         inputs: Vec::new(),
         effect: None,
         journal_error: None,

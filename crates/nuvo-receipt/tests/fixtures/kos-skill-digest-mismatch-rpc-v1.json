@@ -1,0 +1,173 @@
+{
+  "jsonrpc": "2.0",
+  "method": "turn/completed",
+  "params": {
+    "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+    "binding_generation": 7,
+    "turn_id": "turn-fixture",
+    "seq": 15,
+    "outcome": "failed",
+    "state": {
+      "schema_version": 1,
+      "identity": {
+        "mode": "kos-integrated",
+        "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+        "project_id": "fixture",
+        "worker": "agent@fixture",
+        "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+        "admission_id": "kos-fixture",
+        "binding_generation": 7
+      },
+      "lease_generation": 1,
+      "last_seq": 16,
+      "phase": "terminal",
+      "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_state": "claimed",
+      "claim": {
+        "cortex_round": 1,
+        "claim_incarnation": 1,
+        "claimant": "agent@fixture"
+      },
+      "next_turn_index": 2,
+      "pending_effects": [],
+      "active_skills": [],
+      "rpc_commands": [
+        {
+          "command": {
+            "method": "thread/start",
+            "command_id": "thread-1",
+            "command_sha256": "6c31c205c121a16cd52da2939107433ed832032a6a5c0391fed68ee625d046b9",
+            "thread_operation": "start"
+          },
+          "recorded_seq": 5,
+          "acknowledgement": "accepted",
+          "ack_seq": 7,
+          "disposition": "applied",
+          "disposition_seq": 8
+        },
+        {
+          "command": {
+            "method": "turn/start",
+            "command_id": "start-fixture-turn",
+            "command_sha256": "45e0b0770793aa7119af5925629185161423eb1bad70cc8b81708d7135b94238",
+            "turn_id": "turn-fixture"
+          },
+          "recorded_seq": 9,
+          "acknowledgement": "accepted",
+          "ack_seq": 11,
+          "disposition": "applied",
+          "disposition_seq": 13
+        }
+      ],
+      "return": {
+        "owner": "kos",
+        "state": "receipt_ready"
+      },
+      "capabilities": {
+        "effective": {
+          "protocol_range": {
+            "min": 1,
+            "max": 1
+          },
+          "signals": [
+            "turn/completed",
+            "turn/started"
+          ],
+          "tool_schema_digests": [],
+          "skill_digests": [
+            {
+              "slug": "fixture",
+              "sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+            }
+          ],
+          "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "scope_sha256": "59987824b156cf15cc0c1bb6ec7687d050df32a1a6e543cced40747d884a300b",
+          "sandbox_profile": {
+            "id": "fixture",
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "supports": {
+            "resume_owned_journal": true,
+            "portable_import": false,
+            "effort_changes": false,
+            "provider_changes": false
+          }
+        },
+        "build": {
+          "version": "0.1.0",
+          "commit": "0123456789012345678901234567890123456789"
+        },
+        "status": "ready",
+        "selected_protocol": 1,
+        "capabilities_sha256": "cef986564f15b4610161884c641b259b143a8e46f2f0ca4d532a6197b959df99",
+        "bootstrap_nonce": "01890abc-def0-7123-8abc-1234567890ab"
+      },
+      "outcome": "failed",
+      "terminal_seq": 15,
+      "receipt": {
+        "receipt_sha256": "5e207cdaad02e794e3af776ab82ee8219d559dba763df80ca85de84b1ecd8de8",
+        "through_seq": 15
+      }
+    },
+    "receipt": {
+      "schema_version": 1,
+      "identity": {
+        "mode": "kos-integrated",
+        "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+        "project_id": "fixture",
+        "worker": "agent@fixture",
+        "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+        "admission_id": "kos-fixture",
+        "binding_generation": 7
+      },
+      "through_seq": 15,
+      "outcome": "failed",
+      "started_at": "2026-11-28T04:46:00Z",
+      "settled_at": "2026-11-28T04:46:00Z",
+      "elapsed_ms": 2,
+      "model_calls": [],
+      "tokens": {
+        "known_input_tokens": 0,
+        "known_output_tokens": 0,
+        "calls_without_usage": 0
+      },
+      "files_written": [],
+      "input_hashes": [
+        {
+          "kind": "task",
+          "input_id": "task-fixture",
+          "sha256": "2208616919e321bb5cafea468e2ebb0bba6dc1dcacc049033bfc754687bfe662"
+        }
+      ],
+      "refusals": [
+        {
+          "seq": 14,
+          "refusal": {
+            "code": "skill_digest_mismatch",
+            "stage": "skill",
+            "turn_id": "turn-fixture"
+          }
+        }
+      ],
+      "observations": [
+        {
+          "seq": 2,
+          "timestamp": "2026-11-28T04:46:00Z",
+          "kind": "accepted"
+        },
+        {
+          "seq": 4,
+          "timestamp": "2026-11-28T04:46:00Z",
+          "kind": "claimed"
+        },
+        {
+          "seq": 12,
+          "timestamp": "2026-11-28T04:46:00Z",
+          "kind": "turn_started"
+        }
+      ],
+      "skills_loaded": [],
+      "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

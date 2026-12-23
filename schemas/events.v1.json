@@ -38,6 +38,7 @@
         "accepted",
         "claimed",
         "turn_started",
+        "model_dispatch_intent",
         "model_settled",
         "tool_result",
         "effect_intent",
@@ -53,6 +54,7 @@
         "receipt_sealed",
         "return_intent",
         "claim_intent",
+        "rpc_start_validated",
         "rpc_command_recorded",
         "rpc_command_acknowledged",
         "rpc_command_disposition",
@@ -60,6 +62,7 @@
         "capabilities_negotiated",
         "input_recorded",
         "run_terminal",
+        "run_stopped",
         "file_input_admitted"
       ]
     },
@@ -158,6 +161,39 @@
             "turn_id",
             "turn_index",
             "chosen_model"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "model_dispatch_intent"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "identity": {
+          "properties": {
+            "mode": {
+              "const": "kos-integrated"
+            }
+          }
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "model_call_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "turn_id",
+            "model_call_id"
           ],
           "additionalProperties": false
         }
@@ -717,11 +753,37 @@
           "properties": {
             "idempotency_key": {
               "$ref": "#/$defs/uuidv7"
+            },
+            "cortex_round": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           "required": [
             "idempotency_key"
           ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {"const": "rpc_start_validated"},
+        "actor": {"const": "nuvo"},
+        "identity": {"properties": {"mode": {"const": "kos-integrated"}}},
+        "data": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "allOf": [
+                {"$ref": "#/$defs/rpc-command"},
+                {"properties": {"method": {"const": "turn/start"}}}
+              ]
+            },
+            "capabilities_sha256": {"$ref": "#/$defs/sha256"}
+          },
+          "required": ["command", "capabilities_sha256"],
           "additionalProperties": false
         }
       }
@@ -1258,6 +1320,35 @@
     {
       "properties": {
         "event": {
+          "const": "run_stopped"
+        },
+        "actor": {
+          "const": "nuvo"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "$ref": "#/$defs/id"
+            },
+            "reason": {
+              "$ref": "#/$defs/stop-reason"
+            },
+            "command_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "turn_id",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "event": {
           "const": "file_input_admitted"
         },
         "actor": {
@@ -1606,7 +1697,13 @@
           "$ref": "#/$defs/id"
         },
         "model": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9]",
+          "not": {
+            "pattern": "[^A-Za-z0-9._:/-]|//|/$|(^|/)\\.{1,2}(/|$)"
+          }
         }
       },
       "required": [
@@ -1778,8 +1875,11 @@
             "skill_invalid_slug",
             "skill_pin_missing",
             "skill_pin_mismatch",
+            "skill_root_missing",
+            "skill_digest_mismatch",
             "skill_path_denied",
             "skill_load_failed",
+            "credential_refused",
             "provider_auth",
             "provider_rate_limited",
             "provider_unavailable",
@@ -1790,7 +1890,8 @@
             "capability_mismatch",
             "capability_missing",
             "command_conflict",
-            "input_unavailable"
+            "input_unavailable",
+            "settlement_evidence_missing"
           ]
         },
         "stage": {
@@ -1929,6 +2030,12 @@
             ]
           }
         }
+      ]
+    },
+    "stop-reason": {
+      "enum": [
+        "operator",
+        "security_revoke"
       ]
     },
     "rpc-command": {

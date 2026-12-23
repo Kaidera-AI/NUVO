@@ -9,7 +9,7 @@ use std::{
 };
 
 use nuvo_cortex::{CortexHttp, Scope};
-use nuvo_engine::SkillRoot;
+use nuvo_engine::{SkillRoot, SkillRootRef, SkillSource};
 use nuvo_guard::{Rule, WorkspaceGuard};
 use nuvo_journal::parse_unique;
 use nuvo_loop::DirectRequest;
@@ -21,10 +21,10 @@ use rustix::{
     process::geteuid,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{RunError, Selection, live, standalone};
+use super::{RunError, Selection, kos, live, standalone};
 
 const MAX_CONFIG: u64 = 256 * 1024;
 const MAX_CREDENTIAL: u64 = 4096;
@@ -56,7 +56,15 @@ struct Profile {
     credential_file: Option<PathBuf>,
     skills_root: Option<String>,
     skills_lock_sha256: Option<String>,
+    skills_root_ref: Option<ManagedSkillProfile>,
     cortex: Option<live::Admission>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedSkillProfile {
+    path: String,
+    bundle_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -83,12 +91,17 @@ pub(super) fn run_direct(config_path: &Path, request: DirectRequest) -> Result<u
     run_profile(config_path, Entry::Direct(request))
 }
 
+pub(super) fn run_integrated(config: &Path, channel: kos::Channel) -> Result<u8, RunError> {
+    run_profile(config, Entry::Integrated(channel))
+}
+
 enum Entry<'a> {
     Standalone {
         task: &'a Path,
         skill: Option<&'a str>,
     },
     Direct(DirectRequest),
+    Integrated(kos::Channel),
 }
 
 fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
@@ -99,6 +112,8 @@ fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
     if profile.schema_version != 1
         || profile.workspace == Path::new("/")
         || profile.workspace == profile.journal_root
+        || (profile.skills_root_ref.is_some()
+            && (profile.skills_root.is_some() || profile.skills_lock_sha256.is_some()))
     {
         return Err(RunError::Config);
     }
@@ -107,7 +122,7 @@ fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
     }
     let direct = match &entry {
         Entry::Direct(_) => Some(profile.cortex.as_ref().ok_or(RunError::Contract)?),
-        Entry::Standalone { .. } => None,
+        Entry::Standalone { .. } | Entry::Integrated(_) => None,
     };
     let cortex_file = direct
         .map(|admission| {
@@ -206,25 +221,56 @@ fn run_profile(config_path: &Path, entry: Entry<'_>) -> Result<u8, RunError> {
     )
     .map_err(|_| RunError::Authority)?;
     let digest = Sha256::digest(&bytes).into();
+    let managed = profile.skills_root_ref.as_ref().map(|source| SkillRootRef {
+        path: &source.path,
+        bundle_sha256: &source.bundle_sha256,
+    });
     let mut selection = Selection {
         wire,
         provider: provider_label,
         model: &profile.requested_model,
         profile: Some(digest),
-        skill: None,
+        skill: managed.map(|source| (SkillSource::Managed(source), source.slug())),
     };
     match entry {
         Entry::Standalone { task, skill } => {
-            selection.skill = skill.map(|slug| {
-                (
-                    profile.skills_root.as_deref().map(|path| SkillRoot {
-                        path,
-                        lock_sha256: profile.skills_lock_sha256.as_deref(),
-                    }),
-                    slug,
-                )
-            });
+            if let Some(slug) = skill {
+                let source = match managed {
+                    Some(source) => SkillSource::Managed(source),
+                    None => {
+                        SkillSource::Legacy(profile.skills_root.as_deref().map(|path| SkillRoot {
+                            path,
+                            lock_sha256: profile.skills_lock_sha256.as_deref(),
+                        }))
+                    }
+                };
+                selection.skill = Some((source, slug));
+            }
             standalone(bound, guard, journal, task, filter, selection)
+        }
+        Entry::Integrated(channel) => {
+            let source = managed.ok_or(RunError::Authority)?;
+            if !profile.write.is_empty() {
+                return Err(RunError::Authority);
+            }
+            let mut read_set = profile
+                .read
+                .iter()
+                .map(|rule| match rule {
+                    ScopeRule::File(path) | ScopeRule::Tree(path) => path.clone(),
+                })
+                .collect::<Vec<_>>();
+            read_set.sort_by_cached_key(|name| json!(name).to_string());
+            let verified = kos::ProfileBinding {
+                sha256: format!("{:x}", Sha256::digest(&bytes)),
+                read_set,
+                slot: profile.slot.clone(),
+                credential_ref: reference.unwrap_or("loopback-without-key"),
+                skill: json!({"slug":source.slug(),"sha256":source.bundle_sha256}),
+                chosen_model: json!({"wire":wire.as_str(),"provider":provider_label,
+                    "model":profile.requested_model}),
+            };
+            kos::serve(bound, guard, journal, filter, selection, verified, channel)
         }
         Entry::Direct(request) => {
             let admission = direct.ok_or(RunError::Contract)?;
@@ -337,7 +383,21 @@ fn read_private(file: &File, limit: u64) -> Result<Vec<u8>, RunError> {
 }
 
 pub(super) fn private_journal(path: &Path) -> Result<File, RunError> {
-    let directory = open_absolute(path, true, true)?;
+    journal_directory(path, true)
+}
+
+pub(super) fn control_root(config: &Path) -> Result<File, RunError> {
+    let bytes = read_private(&open_private(config)?, MAX_CONFIG)?;
+    let value = parse_unique(&bytes).ok_or(RunError::Config)?;
+    if value["schema_version"] != 1 {
+        return Err(RunError::Config);
+    }
+    let path = value["journal_root"].as_str().ok_or(RunError::Config)?;
+    journal_directory(Path::new(path), false)
+}
+
+fn journal_directory(path: &Path, create: bool) -> Result<File, RunError> {
+    let directory = open_absolute(path, true, create)?;
     let meta = directory.metadata().map_err(|_| RunError::Config)?;
     if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7077 != 0 {
         return Err(RunError::Config);

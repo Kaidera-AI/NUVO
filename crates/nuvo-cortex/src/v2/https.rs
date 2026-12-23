@@ -10,7 +10,7 @@ use std::{
 use reqwest::{
     Method, Url,
     blocking::Client,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,21 +20,62 @@ use super::*;
 
 const COLLECTION: &str = "/v2/handoffs";
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HttpError {
     OutsideAdmission,
     Unavailable,
     Authentication,
-    RejectedEvidence,
-    EvidenceDigest,
+    RejectedEvidence {
+        request_id: Option<String>,
+    },
+    EvidenceDigest {
+        request_id: Option<String>,
+    },
     Protocol,
     Conflict,
+    Refused {
+        status: u16,
+        code: Option<&'static str>,
+        request_id: Option<String>,
+    },
 }
 
 pub struct Reply {
     status: u16,
     body: Vec<u8>,
+    retry_after: Option<Duration>,
+    request_id: Option<String>,
+    problem: Option<VerifiedProblem>,
+}
+
+impl Reply {
+    fn from_wire(
+        status: u16,
+        body: Vec<u8>,
+        retry_after: Option<Duration>,
+        request_id: Option<String>,
+    ) -> Self {
+        let success = (200..300).contains(&status);
+        let problem = if carries_refusal(status) {
+            serde_json::from_slice::<WireProblem>(&body)
+                .ok()
+                .filter(|problem| problem.status == status)
+                .map(|problem| VerifiedProblem {
+                    code: allowlisted_code(status, &problem.kind),
+                })
+        } else {
+            None
+        };
+        Self {
+            status,
+            body: if success { body } else { Vec::new() },
+            retry_after,
+            request_id,
+            problem,
+        }
+    }
 }
 
 pub trait Exchange {
@@ -108,33 +149,74 @@ impl Exchange for HttpsTransport {
             .timeout(remaining.min(Duration::from_secs(30)))
             .send()
             .map_err(|_| HttpError::Unavailable)?;
-        let status = response.status().as_u16();
-        let mut body = Vec::new();
-        if (200..300).contains(&status) || status == 422 {
-            let media_type = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.split(';').next())
-                .map(str::trim);
-            let expected_type = if status == 422 {
-                "application/problem+json"
-            } else {
-                "application/json"
-            };
-            if media_type != Some(expected_type) {
-                return Err(HttpError::Protocol);
-            }
-            response
-                .take(MAX_RESPONSE as u64 + 1)
-                .read_to_end(&mut body)
-                .map_err(|_| HttpError::Unavailable)?;
-            if body.len() > MAX_RESPONSE {
-                return Err(HttpError::Protocol);
-            }
-        }
-        Ok(Reply { status, body })
+        read_wire_reply(
+            response.status().as_u16(),
+            &response.headers().clone(),
+            response,
+        )
     }
+}
+
+fn read_wire_reply(
+    status: u16,
+    headers: &HeaderMap,
+    response: impl Read,
+) -> Result<Reply, HttpError> {
+    let retry_after = (status == 429).then(|| retry_after(headers)).flatten();
+    let request_id = if carries_refusal(status) {
+        refusal_request_id(headers)
+    } else {
+        None
+    };
+    let success = (200..300).contains(&status);
+    let media_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(str::trim);
+    let problem_json = media_type == Some("application/problem+json");
+    if (success && media_type != Some("application/json")) || (status == 422 && !problem_json) {
+        return Err(HttpError::Protocol);
+    }
+    let mut body = Vec::new();
+    if success || (problem_json && carries_refusal(status)) {
+        let read = response
+            .take(MAX_RESPONSE as u64 + 1)
+            .read_to_end(&mut body);
+        let result = match read {
+            Err(_) => Err(HttpError::Unavailable),
+            Ok(_) if body.len() > MAX_RESPONSE => Err(HttpError::Protocol),
+            Ok(_) => Ok(()),
+        };
+        if let Err(error) = result {
+            if success || status == 422 {
+                return Err(error);
+            }
+            // Optional diagnostic text cannot erase an authoritative status
+            // or the headers the caller uses to decide whether to retry.
+            body.clear();
+        }
+    }
+    Ok(Reply::from_wire(status, body, retry_after, request_id))
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    // Cortex 0.2.5 sends a single delta-seconds value.
+    let mut values = headers.get_all(RETRY_AFTER).iter();
+    let digits = values.next()?.to_str().ok()?.trim();
+    if values.next().is_some() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().map(Duration::from_secs)
+}
+
+fn refusal_request_id(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all("cortex-request-id").iter();
+    let id = values.next()?.to_str().ok()?;
+    if values.next().is_some() || !valid_v7(id) {
+        return None;
+    }
+    Some(id.into())
 }
 
 #[derive(Deserialize)]
@@ -142,6 +224,43 @@ struct WireProblem {
     #[serde(rename = "type")]
     kind: String,
     status: u16,
+}
+
+struct VerifiedProblem {
+    code: Option<&'static str>,
+}
+
+fn carries_refusal(status: u16) -> bool {
+    matches!(
+        status,
+        400 | 401 | 403..=405 | 409 | 413 | 415 | 422 | 428 | 429
+    )
+}
+
+fn allowlisted_code(status: u16, kind: &str) -> Option<&'static str> {
+    Some(match (status, kind) {
+        (400 | 405 | 415 | 422, "invalid_request") => "invalid_request",
+        (401, "token_missing") => "token_missing",
+        (401, "token_invalid") => "token_invalid",
+        (401, "token_expired") => "token_expired",
+        (401, "token_revoked") => "token_revoked",
+        (401, "worker_retired") => "worker_retired",
+        (403, "missing_scope") => "missing_scope",
+        (403, "target_not_allowed") => "target_not_allowed",
+        (404, "not_found") => "not_found",
+        (409, "already_claimed") => "already_claimed",
+        (409, "invalid_transition") => "invalid_transition",
+        (409, "not_holder") => "not_holder",
+        (413, "body_too_large") => "body_too_large",
+        (422, "evidence_hash_mismatch") => "evidence_hash_mismatch",
+        (422, "evidence_source_invalid") => "evidence_source_invalid",
+        (422, "evidence_required") => "evidence_required",
+        (422, "risks_required") => "risks_required",
+        (422, "idempotency_key_reused") => "idempotency_key_reused",
+        (428, "idempotency_key_required") => "idempotency_key_required",
+        (429, "busy") => "busy",
+        _ => return None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -225,6 +344,119 @@ impl CortexHttp {
     }
 }
 
+impl<T: Exchange> ScopedCortex<CortexHttp<T>> {
+    /// Reconcile the exact offered round under the direct admission's exclusive
+    /// worker/row reservation. A still-pending offer may reuse the original key.
+    pub fn recover_claim(
+        &mut self,
+        claim: &Claim,
+        key: Option<&str>,
+        recorded_at: &str,
+        gate: &impl MutationGate,
+    ) -> Result<(), CortexError<HttpError>> {
+        let row = self.recovery_row(claim)?;
+        if row.latest_return.is_some() {
+            return Err(CortexError::ClaimUnconfirmed);
+        }
+        if self.scope.owns(&row, claim) && row.start_authorized {
+            return self.bind_recovered_claim(claim);
+        }
+        let key = key.ok_or(CortexError::ClaimUnconfirmed)?;
+        self.with_replay_deadline(recorded_at, |client| {
+            client
+                .claim_with_gate(&row, &claim.run_id, key, gate)
+                .map(|_| ())
+        })
+    }
+
+    /// Reconcile a validated local return intent with Cortex before any POST.
+    pub fn recover_return(
+        &mut self,
+        claim: &Claim,
+        artifact: &EvidenceArtifact,
+        size: u64,
+        key: &str,
+        recorded_at: &str,
+        gate: &impl MutationGate,
+    ) -> Result<CommittedProof, CortexError<HttpError>> {
+        if !valid_v7(key) || key == claim.run_id {
+            return Err(CortexError::InvalidRunIdentity);
+        }
+        let row = self.recovery_row(claim)?;
+        let expected = ReceiptProof {
+            sha256: artifact.sha256,
+            size,
+        };
+        let receipt = if row.latest_return.is_some() {
+            self.checked_return(row, claim, expected)?
+        } else {
+            if !self.scope.owns(&row, claim) || !row.start_authorized {
+                return Err(CortexError::ReturnUnconfirmed);
+            }
+            self.bind_recovered_claim(claim)?;
+            self.with_replay_deadline(recorded_at, |client| {
+                client.post_and_confirm_return(claim, artifact, expected, key, gate)
+            })?
+        };
+        Ok(CommittedProof {
+            claim: claim.clone(),
+            author: self.scope.worker.clone(),
+            receipt,
+        })
+    }
+
+    fn recovery_row(&self, claim: &Claim) -> Result<ScopedRow, CortexError<HttpError>> {
+        if !valid_v7(&claim.run_id) || claim.incarnation != round_incarnation(claim.round) {
+            return Err(CortexError::InvalidRunIdentity);
+        }
+        self.transport
+            .get(&claim.row_id, Some(claim))
+            .map_err(CortexError::Transport)?
+            .filter(|row| {
+                row.row.id == claim.row_id
+                    && row.row.round == claim.round
+                    && self.scope.matches_task(row)
+            })
+            .ok_or(CortexError::NotEligible)
+    }
+
+    fn bind_recovered_claim(&mut self, claim: &Claim) -> Result<(), CortexError<HttpError>> {
+        match self.transport.claims.entry(claim.row_id.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) if entry.get() != claim => {
+                Err(CortexError::ClaimUnconfirmed)
+            }
+            entry => {
+                entry.or_insert_with(|| claim.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn with_replay_deadline<R>(
+        &mut self,
+        recorded_at: &str,
+        attempt: impl FnOnce(&mut Self) -> Result<R, CortexError<HttpError>>,
+    ) -> Result<R, CortexError<HttpError>> {
+        let recorded = OffsetDateTime::parse(recorded_at, &Rfc3339)
+            .map_err(|_| CortexError::Transport(HttpError::OutsideAdmission))?;
+        // The local intent precedes the first possible POST, so its timestamp
+        // is a conservative lower bound on Cortex's 24-hour key lifetime.
+        let original = self.transport.expires;
+        let deadline = recorded
+            .checked_add(time::Duration::hours(24))
+            .map(|expires| expires.min(original))
+            .ok_or(CortexError::Transport(HttpError::OutsideAdmission))?;
+        let now = OffsetDateTime::now_utc();
+        if now < recorded || now >= deadline {
+            return Err(CortexError::Transport(HttpError::OutsideAdmission));
+        }
+        self.transport.expires = deadline;
+        let result = attempt(self);
+        self.transport.expires = original;
+        result
+    }
+}
+
 impl<T: Exchange> CortexHttp<T> {
     fn bind(
         endpoint: &str,
@@ -291,34 +523,60 @@ impl<T: Exchange> CortexHttp<T> {
         key: Option<&str>,
         body: Option<&Value>,
     ) -> Result<Option<R>, HttpError> {
-        if OffsetDateTime::now_utc() >= self.expires {
-            return Err(HttpError::OutsideAdmission);
-        }
         let read = method == Method::GET;
-        let reply = self
-            .transport
-            .exchange(method, url, key, body, self.expires);
-        if OffsetDateTime::now_utc() >= self.expires {
-            return Err(HttpError::OutsideAdmission);
+        let send = || {
+            if OffsetDateTime::now_utc() >= self.expires {
+                return Err(HttpError::OutsideAdmission);
+            }
+            let reply =
+                self.transport
+                    .exchange(method.clone(), url.clone(), key, body, self.expires);
+            if OffsetDateTime::now_utc() >= self.expires {
+                return Err(HttpError::OutsideAdmission);
+            }
+            reply
+        };
+        let mut reply = send()?;
+        // Once for a throttled read. Mutation replay belongs to the
+        // recovery path that can re-establish the original admission.
+        if read
+            && reply.status == 429
+            && let Some(delay) = reply.retry_after.filter(|delay| *delay <= MAX_RETRY_AFTER)
+        {
+            let remaining = Duration::try_from(self.expires - OffsetDateTime::now_utc())
+                .map_err(|_| HttpError::OutsideAdmission)?;
+            if delay >= remaining {
+                return Err(HttpError::OutsideAdmission);
+            }
+            std::thread::sleep(delay);
+            reply = send()?;
         }
-        let reply = reply?;
         match reply.status {
             200..=299 => serde_json::from_slice(&reply.body)
                 .map(Some)
                 .map_err(|_| HttpError::Protocol),
-            401 | 403 => Err(HttpError::Authentication),
-            404 if read => Ok(None),
-            409 | 412 => Err(HttpError::Conflict),
-            422 => {
-                let problem: WireProblem =
-                    serde_json::from_slice(&reply.body).map_err(|_| HttpError::Protocol)?;
-                Err(match (problem.status, problem.kind.as_str()) {
-                    (422, "evidence_hash_mismatch") => HttpError::EvidenceDigest,
-                    (422, "invalid_request") => HttpError::RejectedEvidence,
-                    _ => HttpError::Protocol,
+            404 if read && url.path() != COLLECTION => Ok(None),
+            412 => Err(HttpError::Conflict),
+            422 if reply.problem.is_none() => Err(HttpError::Protocol),
+            status if carries_refusal(status) => {
+                let code = reply.problem.and_then(|problem| problem.code);
+                let request_id = reply.request_id;
+                let returning_evidence = method == Method::POST && url.path().ends_with("/return");
+                Err(match (returning_evidence, status, code) {
+                    (true, 422, Some("evidence_hash_mismatch")) => {
+                        HttpError::EvidenceDigest { request_id }
+                    }
+                    (true, 422, Some("invalid_request")) => {
+                        HttpError::RejectedEvidence { request_id }
+                    }
+                    _ => HttpError::Refused {
+                        status,
+                        code,
+                        request_id,
+                    },
                 })
             }
-            408 | 429 | 500..=599 => Err(HttpError::Unavailable),
+            408 | 500..=599 => Err(HttpError::Unavailable),
             _ => Err(HttpError::Protocol),
         }
     }

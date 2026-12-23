@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use nuvo_engine::{EngineError, NativeEngine, RunInput, RunOutcome, SkillRoot, utc_now};
+use nuvo_engine::{
+    EngineError, NativeEngine, RunInput, RunOutcome, SkillRoot, SkillRootRef, SkillSource, utc_now,
+};
 use nuvo_guard::{GuardRefusal, Rule, WorkspaceGuard};
 use nuvo_journal::Writer;
 use nuvo_provider::{ModelRequest, ModelResponse, Provider, Refusal, Usage, WireFormat};
@@ -253,6 +255,48 @@ fn named_skill_is_supplied_and_receipt_binds_its_load_and_drop() {
             .unwrap()
             .contains(SKILL)
     );
+}
+
+#[test]
+fn managed_skill_admits_exact_bytes_and_receipts_the_bundle_drop() {
+    let f = Fixture::new();
+    let digest = "ba68ac9d1efd395e7e568127324fc9bffa2c1292b2816f20e5a93cd8e299b04a";
+    let path = format!("seat/example/{SLUG}/{digest}");
+    let root = f.root.join(&path);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("SKILL.md"), "# Skill\n").unwrap();
+    fs::set_permissions(root.join("SKILL.md"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut writer = f.writer();
+    let outcome = f
+        .engine(&[Rule::Tree(&path)], &[], false)
+        .run_with_skill_source_in_window(
+            &mut writer,
+            input(),
+            SkillSource::Managed(SkillRootRef {
+                path: &path,
+                bundle_sha256: digest,
+            }),
+            SLUG,
+            &|| Some(Duration::MAX),
+        );
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let RunOutcome::Completed(receipt) = outcome.unwrap() else {
+        panic!("expected verified managed skill");
+    };
+    assert_eq!(f.calls.borrow()[0]["input"][0]["content"], "# Skill\n");
+    assert_eq!(
+        events(&writer, "input_recorded")[1]["data"]["sha256"],
+        hash("# Skill\n")
+    );
+    assert_eq!(
+        events(&writer, "skill_dropped")[0]["data"]["reason"],
+        "task_completed"
+    );
+    let document: Value = serde_json::from_slice(&receipt.canonical_json).unwrap();
+    assert_eq!(document["skills_loaded"][0]["sha256"], digest);
+    assert!(document["skills_loaded"][0]["dropped_seq"].is_u64());
+    assert_eq!(fs::read(root.join("SKILL.md")).unwrap(), b"# Skill\n");
 }
 
 #[test]
@@ -521,7 +565,7 @@ fn confirmed_claim_holds_when_the_window_closes_before_turn_start() {
         &fixture.journal.path().canonicalize().unwrap(),
         json!({
             "mode":"direct-cortex","run_id":IDENTITY,"project_id":"fixture",
-            "worker":"ivo@fixture","row_id":"01890abc-def0-7123-8abc-1234567890a1",
+            "worker":"worker@fixture","row_id":"01890abc-def0-7123-8abc-1234567890a1",
             "admission_id":"admission-1","binding_generation":1,
         }),
         &timestamp,
@@ -549,7 +593,7 @@ fn confirmed_claim_holds_when_the_window_closes_before_turn_start() {
             "nuvo",
             "claimed",
             &timestamp,
-            json!({"cortex_round":7,"claim_incarnation":8,"claimant":"ivo@fixture"}),
+            json!({"cortex_round":7,"claim_incarnation":8,"claimant":"worker@fixture"}),
         )
         .unwrap();
 

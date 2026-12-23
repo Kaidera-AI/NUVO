@@ -119,36 +119,7 @@ impl Writer {
             "journal.jsonl",
             OFlags::RDWR | OFlags::CREATE | OFlags::APPEND,
         )?;
-        let reader = BufReader::new(&log);
-        let mut committed = Vec::new();
-        let mut generation = 0;
-        for line in reader.split(b'\n') {
-            let line = line?;
-            if line.len() > MAX_EVENT_BYTES {
-                return Err(JournalError::InvalidEvent);
-            }
-            filter.check_bytes(Sink::Journal, &line)?;
-            let event = parse_unique(&line).ok_or(JournalError::InvalidEvent)?;
-            filter.check_value(Sink::Journal, &event)?;
-            if !valid_event(&event) || event["identity"] != identity {
-                return Err(JournalError::InvalidEvent);
-            }
-            generation = check_position(&event, committed.len(), generation)?;
-            committed.push(event);
-        }
-
-        // A final JSON object without its record delimiter has uncertain
-        // durability. Preserve it for reconciliation and withhold a new lease.
-        if log.metadata()?.len() != 0 {
-            use std::io::{Seek, SeekFrom};
-            let mut tail = &log;
-            tail.seek(SeekFrom::End(-1))?;
-            let mut byte = [0];
-            tail.read_exact(&mut byte)?;
-            if byte != [b'\n'] {
-                return Err(JournalError::UncertainTail);
-            }
-        }
+        let (committed, generation) = read_prefix(&log, &identity, &filter)?;
 
         let mut writer = Self {
             directory,
@@ -177,6 +148,11 @@ impl Writer {
 
     pub fn identity(&self) -> &Value {
         &self.identity
+    }
+
+    /// Use the same verified run directory for local turn control.
+    pub fn run_directory(&self) -> Result<File, JournalError> {
+        Ok(self.directory.try_clone()?)
     }
 
     pub fn generation(&self) -> u64 {
@@ -246,16 +222,7 @@ impl Writer {
 
     pub fn read_receipt(&self) -> Result<Option<Vec<u8>>, JournalError> {
         self.ensure_healthy()?;
-        match open_private(&self.directory, RECEIPT, OFlags::RDONLY) {
-            Ok(mut receipt) => {
-                let mut bytes = Vec::new();
-                receipt.read_to_end(&mut bytes)?;
-                self.filter.check_bytes(Sink::Receipt, &bytes)?;
-                Ok(Some(bytes))
-            }
-            Err(JournalError::Io(io::ErrorKind::NotFound)) => Ok(None),
-            Err(error) => Err(error),
-        }
+        read_receipt(&self.directory, &self.filter)
     }
 
     /// Install immutable filtered receipt bytes without replacing prior bytes.
@@ -302,6 +269,130 @@ impl Writer {
             let _ = unlinkat(&self.directory, name.as_str(), AtFlags::empty());
         }
         result
+    }
+}
+
+/// Read owner-only journal evidence without acquiring or advancing a writer lease.
+pub fn read_receipt_evidence(
+    root: File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<(Vec<Value>, Vec<u8>), JournalError> {
+    let directory = open_run_for_read(root, identity, filter)?;
+    let records = read_owned_records(&directory, identity, filter)?;
+    let receipt = read_receipt(&directory, filter)?.ok_or(JournalError::ReceiptConflict)?;
+    Ok((records, receipt))
+}
+
+/// Read the recorded prefix without acquiring a writer lease.
+pub fn read_run_records(
+    root: File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<Vec<Value>, JournalError> {
+    let directory = open_run_for_read(root, identity, filter)?;
+    read_owned_records(&directory, identity, filter)
+}
+
+/// Confirm the visible prefix is durable without acquiring a writer generation.
+pub fn read_synced_run_records(
+    root: File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<Vec<Value>, JournalError> {
+    let directory = open_run_for_read(root, identity, filter)?;
+    let lease = open_private(&directory, "writer.lock", OFlags::RDONLY)?;
+    lease
+        .try_lock_shared()
+        .map_err(|_| JournalError::LeaseUnavailable)?;
+    let log = open_private(&directory, "journal.jsonl", OFlags::RDWR)?;
+    // Even after a writer exits, the last complete line may have been left
+    // before its sync. Synchronize under the shared lease before using it.
+    log.sync_data()?;
+    read_prefix(&log, identity, filter).map(|(records, _)| records)
+}
+
+fn open_run_for_read(
+    root: File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<File, JournalError> {
+    if !valid_identity(identity) {
+        return Err(JournalError::InvalidIdentity);
+    }
+    filter.check_value(Sink::Journal, identity)?;
+    let run = identity["run_id"]
+        .as_str()
+        .ok_or(JournalError::InvalidIdentity)?;
+    let root = checked_directory(root)?;
+    let name = format!("run-{run}");
+    checked_directory(File::from(
+        openat(&root, name.as_str(), OPEN_DIRECTORY, Mode::empty()).map_err(storage_error)?,
+    ))
+}
+
+fn read_owned_records(
+    directory: &File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<Vec<Value>, JournalError> {
+    let log = open_private(directory, "journal.jsonl", OFlags::RDONLY)?;
+    read_prefix(&log, identity, filter).map(|(records, _)| records)
+}
+
+fn read_prefix(
+    log: &File,
+    identity: &Value,
+    filter: &ExclusionFilter,
+) -> Result<(Vec<Value>, u64), JournalError> {
+    // The read-only caller may race an append. Verify only the prefix visible
+    // when this read began, including its final record delimiter.
+    let mut reader = BufReader::new(log.take(log.metadata()?.len()));
+    let mut committed = Vec::new();
+    let mut generation = 0;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader
+            .by_ref()
+            .take((MAX_EVENT_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            break;
+        }
+        if line.pop() != Some(b'\n') {
+            return Err(if line.len() >= MAX_EVENT_BYTES {
+                JournalError::InvalidEvent
+            } else {
+                JournalError::UncertainTail
+            });
+        }
+        filter.check_bytes(Sink::Journal, &line)?;
+        let event = parse_unique(&line).ok_or(JournalError::InvalidEvent)?;
+        filter.check_value(Sink::Journal, &event)?;
+        if !valid_event(&event) || &event["identity"] != identity {
+            return Err(JournalError::InvalidEvent);
+        }
+        generation = check_position(&event, committed.len(), generation)?;
+        committed.push(event);
+    }
+    Ok((committed, generation))
+}
+
+fn read_receipt(
+    directory: &File,
+    filter: &ExclusionFilter,
+) -> Result<Option<Vec<u8>>, JournalError> {
+    match open_private(directory, RECEIPT, OFlags::RDONLY) {
+        Ok(mut receipt) => {
+            let mut bytes = Vec::new();
+            receipt.read_to_end(&mut bytes)?;
+            filter.check_bytes(Sink::Receipt, &bytes)?;
+            Ok(Some(bytes))
+        }
+        Err(JournalError::Io(io::ErrorKind::NotFound)) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

@@ -1,0 +1,32 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "original_request": "requests.turn_start",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "method": "turn/start",
+    "params": {
+      "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+      "binding_generation": 7,
+      "command_id": "start-fixture-turn",
+      "turn_id": "turn-fixture",
+      "task_id": "task-fixture",
+      "input": "Use a different synthetic task input",
+      "skills": [
+        "fixture"
+      ],
+      "chosen_model": {
+        "wire": "openai-responses",
+        "provider": "fixture",
+        "model": "fixture"
+      },
+      "capabilities_sha256": "ce1352b9749a2a75833cd57effab6f99a18ca83ffb61d0c7417f8f66ca56149d"
+    }
+  },
+  "expected": {
+    "refusal_code": "command_conflict",
+    "additional_turns": 0,
+    "additional_provider_dispatches": 0
+  }
+}

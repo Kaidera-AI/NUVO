@@ -12,7 +12,10 @@ use std::{
     sync::Arc,
 };
 
-pub use files::{DirectoryEntry, Effect, EffectGate, MAX_FILE_BYTES, PreparedWrite, ReadRoot};
+pub use files::{
+    BundleFile, BundleSnapshot, DirectoryEntry, Effect, EffectGate, MAX_FILE_BYTES, PreparedWrite,
+    ReadRoot,
+};
 pub use policy::Rule;
 use policy::{RelativePath, Scope};
 
@@ -71,6 +74,7 @@ pub struct Request {
 #[derive(Clone)]
 pub struct WorkspaceGuard {
     workspace: Arc<Workspace>,
+    bundle: Option<Arc<BundleSnapshot>>,
 }
 
 struct Workspace {
@@ -84,6 +88,7 @@ pub struct AuthorizedCall {
     workspace: Arc<Workspace>,
     operation: FileOperation,
     path: RelativePath,
+    bundle: Option<Arc<BundleSnapshot>>,
 }
 
 impl WorkspaceGuard {
@@ -124,7 +129,13 @@ impl WorkspaceGuard {
         workspace.directory([])?;
         Ok(Self {
             workspace: Arc::new(workspace),
+            bundle: None,
         })
+    }
+
+    pub fn with_verified_bundle(mut self, bundle: BundleSnapshot) -> Self {
+        self.bundle = Some(Arc::new(bundle));
+        self
     }
 }
 
@@ -140,6 +151,7 @@ impl Guard for WorkspaceGuard {
             workspace: Arc::clone(&self.workspace),
             operation: request.operation,
             path,
+            bundle: self.bundle.clone(),
         })
     }
 }

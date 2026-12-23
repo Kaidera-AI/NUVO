@@ -97,7 +97,9 @@ pub(crate) fn decode(
         401 | 403 => return Err(Refusal::ProviderAuth),
         429 => return Err(Refusal::RateLimited),
         402 => return Err(Refusal::Exhausted),
-        404 | 500..=599 => return Err(Refusal::Unavailable),
+        // A server error status alone cannot verify the outcome of the POST.
+        500..=599 => return Err(Refusal::TransportUncertain),
+        404 => return Err(Refusal::Unavailable),
         _ => return Err(Refusal::Protocol),
     }
     if response.body.len() > MAX_BODY_BYTES {

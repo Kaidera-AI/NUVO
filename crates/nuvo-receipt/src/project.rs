@@ -10,6 +10,29 @@ use sha2::{Digest, Sha256};
 
 use crate::{ReceiptError, SealedReceipt, inputs::complete_inputs};
 
+/// Whether a journal still carries provider work without a settlement fact.
+pub fn has_unsettled_model_dispatch(events: &[Value]) -> bool {
+    let mut pending = BTreeSet::new();
+    for event in events {
+        let data = &event["data"];
+        let key = || data["turn_id"].as_str().zip(data["model_call_id"].as_str());
+        match event["event"].as_str() {
+            Some("model_dispatch_intent") => {
+                if key().is_none_or(|key| !pending.insert(key)) {
+                    return true;
+                }
+            }
+            Some("model_settled") => {
+                if let Some(key) = key() {
+                    pending.remove(&key);
+                }
+            }
+            _ => {}
+        }
+    }
+    !pending.is_empty()
+}
+
 pub(crate) fn project(
     prefix: &[Value],
     filter: &ExclusionFilter,
@@ -26,6 +49,10 @@ pub(crate) fn project(
         return Err(ReceiptError::TerminalEvidence);
     }
     let identity = &terminal["identity"];
+    let integrated = identity["mode"] == "kos-integrated";
+    if integrated && has_unsettled_model_dispatch(prefix) {
+        return Err(ReceiptError::ModelEvidence);
+    }
     let through_seq = terminal["seq"]
         .as_u64()
         .ok_or(ReceiptError::TerminalEvidence)?;
@@ -34,8 +61,10 @@ pub(crate) fn project(
     let mut skills = Skills::default();
     let mut observations = Vec::new();
     let mut refusals = Vec::new();
+    let mut stop = None;
+    let mut stopped_turn = None;
 
-    for event in prefix {
+    for (index, event) in prefix.iter().enumerate() {
         let kind = event["event"]
             .as_str()
             .ok_or(ReceiptError::TerminalEvidence)?;
@@ -43,6 +72,32 @@ pub(crate) fn project(
         let seq = event["seq"]
             .as_u64()
             .ok_or(ReceiptError::TerminalEvidence)?;
+        if let Some(turn) = stopped_turn {
+            let allowed = match kind {
+                "model_settled" => {
+                    data["turn_id"] == turn
+                        && data["outcome"] == "completed"
+                        && prefix[..index].iter().any(|prior| {
+                            prior["event"] == "model_dispatch_intent"
+                                && prior["data"]["turn_id"] == turn
+                                && prior["data"]["model_call_id"] == data["model_call_id"]
+                        })
+                }
+                "run_status_changed" => {
+                    matches!(data["phase"].as_str(), Some("held" | "reconciling"))
+                }
+                "refused" => {
+                    data["turn_id"] == turn
+                        && data["code"] == "work_held"
+                        && data["stage"] == "provider"
+                }
+                "lease_acquired" | "skill_dropped" | "run_terminal" => true,
+                _ => false,
+            };
+            if !allowed {
+                return Err(ReceiptError::TerminalEvidence);
+            }
+        }
         match kind {
             "accepted" => {
                 if accepted.replace(event).is_some() {
@@ -62,6 +117,20 @@ pub(crate) fn project(
             "skill_loaded" => skills.load(data, seq)?,
             "skill_dropped" => skills.drop_pin(data, seq)?,
             "refused" => refusals.push(json!({"seq":seq,"refusal":data})),
+            "run_stopped" => {
+                if stop.replace(&data["reason"]).is_some()
+                    || terminal["data"]["outcome"] != "interrupted"
+                    || (!integrated && seq.checked_add(1) != Some(through_seq))
+                    || !data["turn_id"]
+                        .as_str()
+                        .is_some_and(|turn| models.chosen.contains_key(turn))
+                {
+                    return Err(ReceiptError::TerminalEvidence);
+                }
+                if integrated {
+                    stopped_turn = data["turn_id"].as_str();
+                }
+            }
             _ => {}
         }
         if matches!(
@@ -91,6 +160,9 @@ pub(crate) fn project(
     });
     if let Some(profile) = accepted["data"].get("profile_sha256") {
         receipt["profile_sha256"] = profile.clone();
+    }
+    if let Some(reason) = stop {
+        receipt["stop_reason"] = reason.clone();
     }
     if !valid_receipt(&receipt) {
         return Err(ReceiptError::Schema);

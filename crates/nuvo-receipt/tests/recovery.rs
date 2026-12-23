@@ -3,10 +3,10 @@
 
 use std::{cell::Cell, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use nuvo_journal::Writer;
+use nuvo_journal::{Writer, valid_receipt};
 use nuvo_receipt::{
     CommittedEvidence, EvidenceReader, FinishOutcome, RecoveryError, finish, finish_in_window,
-    recover_direct, recover_integrated, seal,
+    recover_direct, recover_integrated, seal, verify_sealed_prefix,
 };
 use nuvo_secrets::ExclusionFilter;
 use serde_json::{Value, json};
@@ -83,6 +83,87 @@ fn terminal(w: &mut Writer) {
         w,
         "run_terminal",
         json!({"outcome":"completed","elapsed_ms":2}),
+    );
+}
+
+#[test]
+fn kos_fixture_matches_sealed_run_receipt() {
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let mut w = writer(root.path(), "kos-integrated");
+    let skill_digest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    add(
+        &mut w,
+        "accepted",
+        json!({"source":"kos","profile_sha256":HASH}),
+    );
+    add(
+        &mut w,
+        "input_recorded",
+        json!({"kind":"task","input_id":"task-1","sha256":HASH}),
+    );
+    w.append_fact("kos", "claimed", TIME, claim()).unwrap();
+    add(
+        &mut w,
+        "turn_started",
+        json!({"turn_id":"turn-1","turn_index":1,
+        "chosen_model":{"wire":"openai-responses","provider":"fixture","model":"requested"}}),
+    );
+    add(
+        &mut w,
+        "input_recorded",
+        json!({"kind":"skill","input_id":"skill-1","sha256":HASH}),
+    );
+    add(
+        &mut w,
+        "skill_loaded",
+        json!({"task_id":"task-1","slug":"fixture","sha256":skill_digest}),
+    );
+    add(
+        &mut w,
+        "skill_dropped",
+        json!({"task_id":"task-1","slug":"fixture","sha256":skill_digest,"reason":"interrupted"}),
+    );
+    add(
+        &mut w,
+        "run_stopped",
+        json!({"turn_id":"turn-1","reason":"security_revoke"}),
+    );
+    let sealed = finish(&mut w, TIME, "interrupted", 2).unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/kos-run-receipt-v1.json")).unwrap();
+    assert!(valid_receipt(&fixture));
+    let archived = serde_json_canonicalizer::to_vec(&fixture).unwrap();
+    assert_eq!(sealed.canonical_json, archived);
+    let reconstructed = verify_sealed_prefix(w.events(), &archived, w.filter()).unwrap();
+    assert_eq!(reconstructed.canonical_json, archived);
+    assert_eq!(
+        reconstructed.digest_hex(),
+        "f67d475acb91884ddb52c494d3d51f8e7fbe3b2f394632abdad19516386e7ad5"
+    );
+}
+
+#[test]
+fn reconstructs_archived_seal_with_legacy_chosen_model() {
+    // Freeze a synthetic prefix and seal in the legacy v1 format.
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/legacy-chosen-model-seal-v1.json")).unwrap();
+    let events = fixture["events"].as_array().unwrap();
+    let archived = &fixture["receipt"];
+    let calls = archived["model_calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["chosen_model"]["model"], "requested");
+    assert!(valid_receipt(archived));
+
+    let bytes = serde_json_canonicalizer::to_vec(archived).unwrap();
+    let reconstructed = verify_sealed_prefix(events, &bytes, &ExclusionFilter::default()).unwrap();
+    assert_eq!(reconstructed.canonical_json, bytes);
+    assert_eq!(reconstructed.through_seq(), 8);
+    assert_eq!(
+        reconstructed.digest_hex(),
+        "db11e002ee1a81d159fde80bc9b1df93b453cc17a2ba21102504082a705670cf"
     );
 }
 

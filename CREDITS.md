@@ -14,8 +14,14 @@ Two kinds of entry:
 - **Reference**: read, scored and learned from, not copied. A reference is a
   design debt acknowledged, not a dependency.
 
-No third-party source code is included in this pre-release, so every entry is a
-reference today.
+## Reused
+
+| Project | URL | Licence at pin | Pin | Read on |
+|---|---|---|---|---|
+| Pi v1.10.0 | https://github.com/earendil-works/pi | MIT | 23b38e60d350 | 2026-12-22 |
+The Responses implementation and provider context overflow patterns are adapted from this release.
+
+All other entries below are references.
 
 How to read the columns. **Pin** is the commit whose licence was read, shortened
 to twelve characters; the full hash is shown once, at the foot of this file.
@@ -30,7 +36,6 @@ been read and recorded. A row with no pin is a paper, cited by identifier.
 
 | Project | URL | Licence at pin | Pin | Read on |
 |---|---|---|---|---|
-| Pi | https://github.com/earendil-works/pi | MIT | ab58ca368b5c | 2026-11-26 |
 | omp (Oh My Pi) | https://github.com/can1357/oh-my-pi | MIT | a269fb0cf49e | 2026-11-26 |
 | DeepSeek Harness | https://github.com/deepseek-ai/deepseek-harness | MIT at the root, with exceptions stated in the project | 4b399c39a6d1 | 2026-11-26 |
 | OpenCode | https://github.com/anomalyco/opencode | MIT | 586fa9038aeb | 2026-11-26 |
@@ -94,7 +99,7 @@ There is no commit to pin: the identifier is the version.
 
 ## Full pins
 
-    Pi                          ab58ca368b5c388d82c63189d4ce329626f0b7a1
+    Pi v1.10.0                  23b38e60d3506a7fefc2b31db65e680f4d7a8350
     omp                         a269fb0cf49e752224d29fd1fc69c4a39f74e6d3
     DeepSeek Harness            4b399c39a6d1479cd84ca591b4d7c88e24d38a96
     OpenCode                    586fa9038aeb4bf442b3b16a55e8ece8248700fc
@@ -135,8 +140,8 @@ There is no commit to pin: the identifier is the version.
 A licence line here is what the project states at the pin, not legal advice, and
 not a survey of every transitive dependency. When a component enters the build,
 its exact terms are read again at the version being built, its attribution is
-copied into NOTICE, and the dependency policy refuses anything it does not
-admit. Where a row says the licence file was read, that file's content was
+copied into NOTICE (code taken over) or into THIRD-PARTY-LICENSES.txt (a
+library), and the dependency policy refuses anything it does not admit. Where a row says the licence file was read, that file's content was
 hashed when it was read.
 
 Corrections are welcome: if a licence, a pin or a URL here is wrong, say so and

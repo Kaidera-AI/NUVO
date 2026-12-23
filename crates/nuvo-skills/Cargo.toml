@@ -14,3 +14,8 @@ nuvo-guard = { path = "../nuvo-guard" }
 nuvo-journal = { path = "../nuvo-journal" }
 nuvo-secrets = { path = "../nuvo-secrets" }
 sha2 = "0.10"
+unicode-casefold = "0.2"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,268 @@
+{
+  "fixture_version": 1,
+  "trusted_admission": {
+    "identity": {
+      "mode": "kos-integrated",
+      "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+      "project_id": "fixture",
+      "worker": "agent@fixture",
+      "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+      "admission_id": "kos-fixture",
+      "binding_generation": 7
+    },
+    "claim": {
+      "cortex_round": 1,
+      "claim_incarnation": 1,
+      "claimant": "agent@fixture"
+    },
+    "exclusive_round": true,
+    "writer_lease": {
+      "fixture_id": "fixture-writer-lease-1",
+      "lease_generation": 1
+    },
+    "scope": {
+      "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "provider_slot": "fixture",
+      "provider_credential_ref": "loopback-without-key",
+      "read_set": [
+        "seat/source/fixture/4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07",
+        "task.txt"
+      ],
+      "write_set": []
+    },
+    "build": {
+      "version": "0.1.0",
+      "commit": "0123456789012345678901234567890123456789"
+    },
+    "effective": {
+      "protocol_range": {
+        "min": 1,
+        "max": 1
+      },
+      "signals": [
+        "turn/completed",
+        "turn/started"
+      ],
+      "tool_schema_digests": [],
+      "skill_digests": [
+        {
+          "slug": "fixture",
+          "sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+        }
+      ],
+      "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scope_sha256": "59987824b156cf15cc0c1bb6ec7687d050df32a1a6e543cced40747d884a300b",
+      "sandbox_profile": {
+        "id": "fixture",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "supports": {
+        "resume_owned_journal": true,
+        "portable_import": false,
+        "effort_changes": false,
+        "provider_changes": false
+      }
+    },
+    "capabilities_sha256": "ce1352b9749a2a75833cd57effab6f99a18ca83ffb61d0c7417f8f66ca56149d",
+    "state": {
+      "schema_version": 1,
+      "identity": {
+        "mode": "kos-integrated",
+        "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+        "project_id": "fixture",
+        "worker": "agent@fixture",
+        "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+        "admission_id": "kos-fixture",
+        "binding_generation": 7
+      },
+      "lease_generation": 1,
+      "last_seq": 5,
+      "phase": "accepted",
+      "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim_state": "claimed",
+      "claim": {
+        "cortex_round": 1,
+        "claim_incarnation": 1,
+        "claimant": "agent@fixture"
+      },
+      "next_turn_index": 1,
+      "pending_effects": [],
+      "active_skills": [],
+      "rpc_commands": [],
+      "return": {
+        "owner": "kos",
+        "state": "not_ready"
+      }
+    }
+  },
+  "managed_skill": {
+    "skills_root_ref": {
+      "path": "seat/source/fixture/4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07",
+      "bundle_sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+    },
+    "skill_file_contents": "verified",
+    "task_path": "task.txt"
+  },
+  "requests": {
+    "bootstrap": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "thread/start",
+      "params": {
+        "operation": "start",
+        "command_id": "thread-1",
+        "identity": {
+          "mode": "kos-integrated",
+          "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+          "project_id": "fixture",
+          "worker": "agent@fixture",
+          "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+          "admission_id": "kos-fixture",
+          "binding_generation": 7
+        },
+        "claim": {
+          "cortex_round": 1,
+          "claim_incarnation": 1,
+          "claimant": "agent@fixture"
+        },
+        "scope": {
+          "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "provider_slot": "fixture",
+          "provider_credential_ref": "loopback-without-key",
+          "read_set": [
+            "seat/source/fixture/4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07",
+            "task.txt"
+          ],
+          "write_set": []
+        },
+        "capabilities": {
+          "bootstrap_nonce": "01890abc-def0-7123-8abc-1234567890ab",
+          "required": {
+            "protocol_range": {
+              "min": 1,
+              "max": 1
+            },
+            "signals": [
+              "turn/completed",
+              "turn/started"
+            ],
+            "tool_schema_digests": [],
+            "skill_digests": [
+              {
+                "slug": "fixture",
+                "sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+              }
+            ],
+            "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "scope_sha256": "59987824b156cf15cc0c1bb6ec7687d050df32a1a6e543cced40747d884a300b",
+            "sandbox_profile": {
+              "id": "fixture",
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            },
+            "supports": {
+              "resume_owned_journal": true,
+              "portable_import": false,
+              "effort_changes": false,
+              "provider_changes": false
+            }
+          },
+          "expected_build": {
+            "version": "0.1.0",
+            "commit": "0123456789012345678901234567890123456789"
+          }
+        }
+      }
+    },
+    "turn_start": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "turn/start",
+      "params": {
+        "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+        "binding_generation": 7,
+        "command_id": "start-fixture-turn",
+        "turn_id": "turn-fixture",
+        "task_id": "task-fixture",
+        "input": "Use the admitted read-only skill",
+        "skills": [
+          "fixture"
+        ],
+        "chosen_model": {
+          "wire": "openai-responses",
+          "provider": "fixture",
+          "model": "fixture"
+        },
+        "capabilities_sha256": "ce1352b9749a2a75833cd57effab6f99a18ca83ffb61d0c7417f8f66ca56149d"
+      }
+    },
+    "resume": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "thread/start",
+      "params": {
+        "operation": "resume",
+        "command_id": "thread-4",
+        "identity": {
+          "mode": "kos-integrated",
+          "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+          "project_id": "fixture",
+          "worker": "agent@fixture",
+          "row_id": "01890abc-def0-7123-8abc-1234567890a2",
+          "admission_id": "kos-fixture",
+          "binding_generation": 7
+        },
+        "claim": {
+          "cortex_round": 1,
+          "claim_incarnation": 1,
+          "claimant": "agent@fixture"
+        },
+        "scope": {
+          "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "provider_slot": "fixture",
+          "provider_credential_ref": "loopback-without-key",
+          "read_set": [
+            "seat/source/fixture/4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07",
+            "task.txt"
+          ],
+          "write_set": []
+        },
+        "capabilities": {
+          "bootstrap_nonce": "01890abc-def0-7123-8abc-1234567890ab",
+          "required": {
+            "protocol_range": {
+              "min": 1,
+              "max": 1
+            },
+            "signals": [
+              "turn/completed",
+              "turn/started"
+            ],
+            "tool_schema_digests": [],
+            "skill_digests": [
+              {
+                "slug": "fixture",
+                "sha256": "4021b43913379e1119e3a78e8ec0f898e236290546c0f48993945155f5496a07"
+              }
+            ],
+            "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "scope_sha256": "59987824b156cf15cc0c1bb6ec7687d050df32a1a6e543cced40747d884a300b",
+            "sandbox_profile": {
+              "id": "fixture",
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            },
+            "supports": {
+              "resume_owned_journal": true,
+              "portable_import": false,
+              "effort_changes": false,
+              "provider_changes": false
+            }
+          },
+          "expected_build": {
+            "version": "0.1.0",
+            "commit": "0123456789012345678901234567890123456789"
+          }
+        }
+      }
+    }
+  }
+}

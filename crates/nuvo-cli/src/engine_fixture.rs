@@ -59,7 +59,7 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Ex
                 ExitCode::from(3)
             }
         }
-        Ok(RunOutcome::Parked) => ExitCode::from(4),
+        Ok(RunOutcome::Parked | RunOutcome::Stopped(_)) => ExitCode::from(4),
         _ => ExitCode::from(3),
     }
 }

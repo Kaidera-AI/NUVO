@@ -44,7 +44,8 @@ pub struct ModelRequest<'a> {
     /// UTF-8 JSON object containing the wire's input/messages and allowed options.
     /// The client adds the bound model and controls streaming and retention.
     pub input: &'a [u8],
-    /// Read the remaining admission window at dispatch. None closes the window.
+    /// Read the remaining admission window at dispatch and while waiting.
+    /// None closes the window and cancels the local wait for an in-flight response.
     pub remaining: &'a dyn Fn() -> Option<Duration>,
 }
 
@@ -53,6 +54,16 @@ pub trait Provider {
     type Error;
 
     fn respond(&mut self, request: ModelRequest<'_>) -> Result<Self::Response, Self::Error>;
+
+    /// Poll settlement on the original request after admission. The default
+    /// preserves the ordinary wait semantics for other providers.
+    fn respond_observed(
+        &mut self,
+        request: ModelRequest<'_>,
+        _observe: &dyn Fn() -> Option<Duration>,
+    ) -> Result<Self::Response, Self::Error> {
+        self.respond(request)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +78,10 @@ pub enum Refusal {
     RateLimited,
     Exhausted,
     Unavailable,
+    /// The exchange ended without an authoritative response to the POST.
+    TransportUncertain,
+    /// Local response handling could not verify a provider outcome.
+    ResponseUnverified,
     Protocol,
     /// The provider did not supply an exact served name safe for evidence.
     /// The engine must park before sealing a receipt or returning the run.
@@ -81,10 +96,15 @@ impl Refusal {
             Self::MissingSlot => "missing_provider",
             Self::AuthorityMismatch => "scope_mismatch",
             Self::WindowExpired => "work_held",
-            Self::CredentialUnavailable | Self::ProviderAuth => "provider_auth",
+            Self::CredentialUnavailable => "credential_refused",
+            Self::ProviderAuth => "provider_auth",
             Self::RateLimited => "provider_rate_limited",
-            Self::Exhausted | Self::Unavailable => "provider_unavailable",
-            Self::Protocol | Self::UnrecordableServedModel => "provider_protocol",
+            Self::Exhausted | Self::Unavailable | Self::TransportUncertain => {
+                "provider_unavailable"
+            }
+            Self::Protocol | Self::ResponseUnverified | Self::UnrecordableServedModel => {
+                "provider_protocol"
+            }
         }
     }
 }
@@ -151,6 +171,14 @@ pub struct HttpResponse {
 /// follow redirects, replay the POST or log request/response contents.
 pub trait Transport {
     fn post(&mut self, request: HttpRequest<'_>) -> Result<HttpResponse, Refusal>;
+
+    fn post_observed(
+        &mut self,
+        request: HttpRequest<'_>,
+        _observe: &dyn Fn() -> Option<Duration>,
+    ) -> Result<HttpResponse, Refusal> {
+        self.post(request)
+    }
 }
 
 pub struct ProviderClient<'a, T, C> {
@@ -196,6 +224,15 @@ impl<T: Transport, C: CredentialResolver> Provider for ProviderClient<'_, T, C> 
     type Error = Refusal;
 
     fn respond(&mut self, request: ModelRequest<'_>) -> Result<ModelResponse, Refusal> {
+        let observe = request.remaining;
+        self.respond_observed(request, observe)
+    }
+
+    fn respond_observed(
+        &mut self,
+        request: ModelRequest<'_>,
+        observe: &dyn Fn() -> Option<Duration>,
+    ) -> Result<ModelResponse, Refusal> {
         if request.wire != self.slot.wire || request.model != self.model {
             return Err(Refusal::AuthorityMismatch);
         }
@@ -213,20 +250,30 @@ impl<T: Transport, C: CredentialResolver> Provider for ProviderClient<'_, T, C> 
             })
             .transpose()?;
 
-        let response = self.transport.post(HttpRequest {
-            destination: &self.slot.destination,
-            wire: self.slot.wire,
-            body: &body,
-            credential: credential.as_deref(),
-            remaining,
-        })?;
+        let response = self.transport.post_observed(
+            HttpRequest {
+                destination: &self.slot.destination,
+                wire: self.slot.wire,
+                body: &body,
+                credential: credential.as_deref(),
+                remaining,
+            },
+            observe,
+        )?;
         wire::decode(response, self.slot, credential.as_deref())
     }
 }
 
-/// The pinned W0 chosen-model field uses the contract ID grammar.
+/// Chosen models use the catalogue grammar within the RPC and receipt limit.
 pub fn is_chosen_model_id(value: &str) -> bool {
-    is_contract_id(value)
+    value.len() <= 128 && is_catalogue_model_id(value)
+}
+
+fn is_catalogue_model_id(value: &str) -> bool {
+    is_model_id(value)
+        && value
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 fn is_contract_id(value: &str) -> bool {

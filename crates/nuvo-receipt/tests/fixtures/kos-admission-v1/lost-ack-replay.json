@@ -1,0 +1,57 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "original_request": "requests.turn_start",
+  "resume_request": "requests.resume",
+  "replay_request": {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "method": "turn/start",
+    "params": {
+      "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+      "binding_generation": 7,
+      "command_id": "start-fixture-turn",
+      "turn_id": "turn-fixture",
+      "task_id": "task-fixture",
+      "input": "Use the admitted read-only skill",
+      "skills": [
+        "fixture"
+      ],
+      "chosen_model": {
+        "wire": "openai-responses",
+        "provider": "fixture",
+        "model": "fixture"
+      },
+      "capabilities_sha256": "ce1352b9749a2a75833cd57effab6f99a18ca83ffb61d0c7417f8f66ca56149d"
+    }
+  },
+  "writer_leases": {
+    "before_restart": {
+      "fixture_id": "fixture-writer-lease-1",
+      "lease_generation": 1
+    },
+    "after_restart": {
+      "fixture_id": "fixture-writer-lease-2",
+      "lease_generation": 2
+    }
+  },
+  "cases": [
+    {
+      "name": "recorded_before_ack",
+      "lose_at": "after_verified_input_is_staged_and_command_is_durable",
+      "saved_ack_available": false,
+      "turn_starts_before_restart": 0
+    },
+    {
+      "name": "applied_before_reply",
+      "lose_at": "after_application_and_ack_are_durable_before_client_receives_ack",
+      "saved_ack_available": true,
+      "turn_starts_before_restart": 1
+    }
+  ],
+  "expected": {
+    "total_turn_starts": 1,
+    "total_applied_dispositions": 1,
+    "preserve_ack_seq_when_committed": true
+  }
+}

@@ -28,6 +28,9 @@
     "profile_sha256": {
       "$ref": "events.v1.json#/$defs/sha256"
     },
+    "stop_reason": {
+      "$ref": "events.v1.json#/$defs/stop-reason"
+    },
     "started_at": {
       "$ref": "events.v1.json#/$defs/timestamp"
     },
@@ -278,6 +281,20 @@
   ],
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {
+        "required": [
+          "stop_reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "const": "interrupted"
+          }
+        }
+      }
+    },
     {
       "if": {
         "properties": {

@@ -150,8 +150,25 @@ pub enum CortexError<E> {
     InconsistentPage,
     NotEligible,
     InvalidRunIdentity,
+    MutationHeld,
     ClaimUnconfirmed,
     ReturnUnconfirmed,
+}
+
+/// The permit orders a local mutation against revocation. It is acquired
+/// after the final read and held through the POST, including a transport error.
+pub trait MutationGate {
+    type Permit;
+
+    fn acquire(&self) -> Option<Self::Permit>;
+}
+
+impl MutationGate for () {
+    type Permit = ();
+
+    fn acquire(&self) -> Option<()> {
+        Some(())
+    }
 }
 
 pub struct ScopedCortex<T> {
@@ -216,6 +233,16 @@ impl<T: CortexV2> ScopedCortex<T> {
         run_id: &str,
         key: &str,
     ) -> Result<Claim, CortexError<T::Error>> {
+        self.claim_with_gate(offer, run_id, key, &())
+    }
+
+    pub fn claim_with_gate(
+        &mut self,
+        offer: &ScopedRow,
+        run_id: &str,
+        key: &str,
+        gate: &impl MutationGate,
+    ) -> Result<Claim, CortexError<T::Error>> {
         if !valid_v7(run_id) || !valid_v7(key) || run_id == key {
             return Err(CortexError::InvalidRunIdentity);
         }
@@ -229,10 +256,12 @@ impl<T: CortexV2> ScopedCortex<T> {
         if current.row.round != offer.row.round {
             return Err(CortexError::NotEligible);
         }
-        let ack = self
-            .transport
-            .post_claim(id, offer.row.round, run_id, key)
-            .map_err(CortexError::Transport)?;
+        let ack = {
+            let _permit = gate.acquire().ok_or(CortexError::MutationHeld)?;
+            self.transport
+                .post_claim(id, offer.row.round, run_id, key)
+                .map_err(CortexError::Transport)?
+        };
         if ack.state != WorkState::Claimed
             || ack.claim.row_id != id
             || ack.claim.round != offer.row.round
@@ -261,6 +290,17 @@ impl<T: CortexV2> ScopedCortex<T> {
         size: u64,
         key: &str,
     ) -> Result<ReceiptProof, CortexError<T::Error>> {
+        self.return_and_readback_with_gate(claim, artifact, size, key, &())
+    }
+
+    pub fn return_and_readback_with_gate(
+        &mut self,
+        claim: &Claim,
+        artifact: &EvidenceArtifact,
+        size: u64,
+        key: &str,
+        gate: &impl MutationGate,
+    ) -> Result<ReceiptProof, CortexError<T::Error>> {
         if !valid_row_id(&claim.row_id)
             || !valid_v7(&claim.run_id)
             || !valid_v7(key)
@@ -280,10 +320,23 @@ impl<T: CortexV2> ScopedCortex<T> {
         if !self.scope.owns(&row, claim) || !row.start_authorized {
             return Err(CortexError::ReturnUnconfirmed);
         }
-        let ack = self
-            .transport
-            .post_return(claim, key, artifact)
-            .map_err(CortexError::Transport)?;
+        self.post_and_confirm_return(claim, artifact, expected, key, gate)
+    }
+
+    fn post_and_confirm_return(
+        &mut self,
+        claim: &Claim,
+        artifact: &EvidenceArtifact,
+        expected: ReceiptProof,
+        key: &str,
+        gate: &impl MutationGate,
+    ) -> Result<ReceiptProof, CortexError<T::Error>> {
+        let ack = {
+            let _permit = gate.acquire().ok_or(CortexError::MutationHeld)?;
+            self.transport
+                .post_return(claim, key, artifact)
+                .map_err(CortexError::Transport)?
+        };
         if &ack.claim != claim || !matches!(ack.state, WorkState::Returned | WorkState::Accepted) {
             return Err(CortexError::ReturnUnconfirmed);
         }

@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, net::IpAddr};
 use reqwest::Url;
 use serde::Deserialize;
 
-use crate::{Refusal, WireFormat, is_contract_id, is_model_id};
+use crate::{Refusal, WireFormat, is_catalogue_model_id, is_contract_id};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +80,10 @@ impl TryFrom<SlotData> for Slot {
         if !is_contract_id(&data.id)
             || !is_contract_id(&data.provider)
             || data.models.is_empty()
-            || data.models.iter().any(|model| !is_model_id(model))
+            || data
+                .models
+                .iter()
+                .any(|model| !is_catalogue_model_id(model))
         {
             return Err(Refusal::InvalidCatalogue);
         }

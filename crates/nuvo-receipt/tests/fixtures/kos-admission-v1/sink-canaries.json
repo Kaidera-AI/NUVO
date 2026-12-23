@@ -1,0 +1,21 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "synthetic_markers": {
+    "fake_resolver_value": "NUVO_SYNTHETIC_RESOLVER_SENTINEL",
+    "fake_provider_error": "NUVO_SYNTHETIC_PROVIDER_ERROR_SENTINEL"
+  },
+  "generated_input_marker": {
+    "prefix": "ctk_",
+    "repeat_character": "x",
+    "repeat_count": 24,
+    "purpose": "inert credential-shape detector input"
+  },
+  "sinks": [
+    "rpc_reply",
+    "journal",
+    "error_output",
+    "terminal_receipt",
+    "resumed_receipt"
+  ]
+}

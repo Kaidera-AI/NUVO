@@ -1,0 +1,215 @@
+{
+  "fixture_version": 1,
+  "base": "admitted-turn.json",
+  "authority": [
+    {
+      "case": "authenticated_child",
+      "channel": "private_inherited_test_channel",
+      "trust_source": "fixture_issuer",
+      "claim_committed": true,
+      "row_kind": "ACT",
+      "phase": "ready",
+      "expected": "admitted"
+    },
+    {
+      "case": "profile_only",
+      "channel": "absent",
+      "profile": "same_owner_only_fixture",
+      "expected": "refused",
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    },
+    {
+      "case": "uncommitted_claim",
+      "claim_committed": false,
+      "expected": "refused",
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    },
+    {
+      "case": "held_row",
+      "phase": "held",
+      "expected": "refused",
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    },
+    {
+      "case": "non_act_row",
+      "row_kind": "RECORD",
+      "expected": "refused",
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    },
+    {
+      "case": "withdrawn_after_negotiation",
+      "authority_at_negotiation": "current",
+      "withdraw_at_each_cut": ["before_command_apply", "before_first_dispatch"],
+      "expected": "refused",
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    }
+  ],
+  "recovery_lease": {
+    "leases": "lost-ack-replay.json#writer_leases",
+    "require_higher_generation": true,
+    "revalidate_before_apply": ["original_binding", "staged_input"],
+    "old_writer_after_takeover": {
+      "journal_appends": 0,
+      "provider_dispatches": 0,
+      "tool_dispatches": 0
+    },
+    "total_logical_starts": 1
+  },
+  "recovery": [
+    {
+      "case": "after_record_before_ack",
+      "cut_after": "rpc_command_recorded",
+      "observed_start": false,
+      "external_dispatch": "none",
+      "recover": "revalidate_staged_input_and_apply_once"
+    },
+    {
+      "case": "after_ack_before_start",
+      "cut_after": "rpc_command_acknowledged",
+      "observed_start": false,
+      "external_dispatch": "none",
+      "recover": "replay_ack_and_revalidate_before_apply"
+    },
+    {
+      "case": "after_observed_start_before_dispatch",
+      "cut_after": "turn_started",
+      "observed_start": true,
+      "external_dispatch": "none",
+      "recover": "retain_logical_start_and_fence_old_writer"
+    },
+    {
+      "case": "after_external_dispatch_unknown_outcome",
+      "cut_after": "provider_request_may_have_been_sent",
+      "observed_start": true,
+      "external_dispatch": "unknown",
+      "provider_idempotency_proved": false,
+      "recover": "hold_original_turn_for_reconciliation",
+      "new_provider_dispatches": 0
+    }
+  ],
+  "terminal_reference": "forged-resume-reference.json",
+  "terminal_readback": [
+    {
+      "case": "active_claim_current_start_and_read_authority",
+      "start_permission": true,
+      "read_permission": true,
+      "claim_state": "claimed",
+      "seal": "original",
+      "expected": "original_canonical_receipt",
+      "new_turns": 0
+    },
+    {
+      "case": "returned_claim_current_read_authority",
+      "start_permission": false,
+      "read_permission": true,
+      "claim_state": "returned",
+      "seal": "original",
+      "expected": "original_canonical_receipt",
+      "new_turns": 0
+    },
+    {
+      "case": "start_grant_without_receipt_read_authority",
+      "start_permission": true,
+      "read_permission": false,
+      "claim_state": "claimed",
+      "seal": "original",
+      "expected": "refused",
+      "new_turns": 0
+    },
+    {
+      "case": "wrong_project",
+      "read_project": "other-fixture",
+      "expected": "refused",
+      "new_turns": 0
+    },
+    {
+      "case": "missing_seal",
+      "seal": "absent",
+      "expected": "refused",
+      "new_turns": 0
+    },
+    {
+      "case": "return_commit_notification_lost",
+      "return_identity": "fixture-return-one",
+      "prior_commit": true,
+      "notification_delivered": false,
+      "expected": "reconcile_existing_return",
+      "additional_commits": 0,
+      "duplicate_pickups": 0
+    }
+  ],
+  "revoke": [
+    {
+      "case": "queued_across_durable_acceptance",
+      "queued": [
+        "model_call",
+        "file_read"
+      ],
+      "release_queue": "after_durable_acceptance",
+      "new_model_dispatches": 0,
+      "new_tool_dispatches": 0
+    },
+    {
+      "case": "lost_revoke_reply",
+      "original": "interrupt.json#request",
+      "drop_reply_after": "durable_acceptance",
+      "replay_request": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "turn/interrupt",
+        "params": {
+          "run_id": "01890abc-def0-7123-8abc-1234567890a1",
+          "binding_generation": 7,
+          "command_id": "revoke-fixture",
+          "turn_id": "turn-fixture",
+          "reason": "security_revoke"
+        }
+      },
+      "expected": "original_ack_sequence",
+      "total_durable_acceptances": 1
+    },
+    {
+      "case": "channel_loss",
+      "channel": "disconnected",
+      "fake_clock_ms": {
+        "last_authority_observed": 0,
+        "disconnect": 100,
+        "freshness_expires": 500,
+        "queued_dispatch_attempts": [100, 500, 501]
+      },
+      "new_model_dispatches": 0,
+      "new_tool_dispatches": 0
+    }
+  ],
+  "failed_admission_output": {
+    "request": "admitted-turn.json#requests.bootstrap",
+    "issuer_authority": "absent",
+    "private_error_detail": "NUVO_SYNTHETIC_RESOLVER_SENTINEL /fixture-private/admission/detail",
+    "forbid_in_output": [
+      "NUVO_SYNTHETIC_RESOLVER_SENTINEL",
+      "/fixture-private/admission/detail"
+    ],
+    "sinks": ["rpc_reply", "journal", "stderr", "returned_evidence"],
+    "expected_reply": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "error": {
+        "code": -32010,
+        "message": "NUVO refusal",
+        "data": {"code": "authority_missing", "stage": "admission"}
+      }
+    }
+  },
+  "canary_contexts": [
+    "failed_admission",
+    "provider_error",
+    "lost_ack_recovery",
+    "terminal_resume",
+    "returned_evidence"
+  ]
+}

@@ -110,13 +110,11 @@ fn select_protocol(required: &Value, effective: &Value) -> Result<u64, Refusal> 
     Ok(max)
 }
 
-pub(super) fn finish(
-    backend: &mut impl Backend,
-    filter: &ExclusionFilter,
+fn negotiate(
     admission: &Admission,
-    record: &Record,
     params: &Value,
-) -> Result<Ack, StoreError> {
+    launch: Option<&str>,
+) -> Result<(Value, Value), StoreError> {
     let input = &params["capabilities"];
     let required = &input["required"];
     let mut effective = normalized_capabilities(&admission.effective);
@@ -133,15 +131,6 @@ pub(super) fn finish(
         supports.insert(feature.into(), json!(false));
     }
     let mut state = admission.state.clone();
-    let terminal = state["phase"] == "terminal";
-    if terminal && params["operation"] != "resume" {
-        return Ok(Ack::Refused(Refusal::new("not_eligible", "admission")));
-    }
-    let receipt = if terminal {
-        Some(sealed(admission)?)
-    } else {
-        None
-    };
     let compatibility = if input["expected_build"] != admission.build
         || effective["profile_sha256"] != admission.scope["profile_sha256"]
     {
@@ -166,12 +155,54 @@ pub(super) fn finish(
     }
     // Hash only the normalized binding and the capability decision. The
     // challenge is echoed and recorded separately, outside this digest.
-    let hash = digest(&canonical(&json!({
+    let mut binding = json!({
         "identity":admission.identity, "scope":params["scope"], "expected_build":input["expected_build"],
         "required":required, "decision":result
-    }))?);
+    });
+    if let Some(launch) = launch {
+        binding["launch_id"] = json!(launch);
+    }
+    let hash = digest(&canonical(&binding)?);
     result["capabilities_sha256"] = json!(hash);
     result["bootstrap_nonce"] = input["bootstrap_nonce"].clone();
+    Ok((state, result))
+}
+
+pub(super) fn read_terminal(
+    admission: &Admission,
+    params: &Value,
+    launch: Option<&str>,
+) -> Result<Ack, StoreError> {
+    if params["operation"] != "resume" {
+        return Ok(Ack::Refused(Refusal::new("not_eligible", "admission")));
+    }
+    let (mut state, capabilities) = negotiate(admission, params, launch)?;
+    if capabilities["status"] != "ready" {
+        return Ok(Ack::Refused(Refusal::new(
+            "capability_mismatch",
+            "admission",
+        )));
+    }
+    state["capabilities"] = capabilities.clone();
+    Ok(Ack::Accepted(json!({
+        "method":"thread/start","state":state,"capabilities":capabilities,
+        "receipt":sealed(admission)?
+    })))
+}
+
+pub(super) fn finish(
+    backend: &mut impl Backend,
+    filter: &ExclusionFilter,
+    admission: &Admission,
+    record: &Record,
+    params: &Value,
+) -> Result<Ack, StoreError> {
+    let (mut state, result) = negotiate(admission, params, backend.capability_launch())?;
+    if let Some(commands) = state["rpc_commands"].as_array_mut() {
+        commands.retain(|entry| entry["command"]["command_id"] != record.command["command_id"]);
+    }
+    let input = &params["capabilities"];
+    let required = &input["required"];
     let event = json!({"command":record.command,"required":required,"expected_build":input["expected_build"],"result":result});
     journal_safe(filter, &event)?;
     let observed_seq = state["last_seq"].as_u64().ok_or(StoreError)?;
@@ -190,9 +221,7 @@ pub(super) fn finish(
         state["last_seq"] = json!(sequence);
     }
     state["capabilities"] = result.clone();
-    let mut reply = json!({"method":"thread/start","state":state,"capabilities":result});
-    if let Some(receipt) = receipt {
-        reply["receipt"] = receipt;
-    }
-    Ok(Ack::Accepted(reply))
+    Ok(Ack::Accepted(json!({
+        "method":"thread/start","state":state,"capabilities":result
+    })))
 }

@@ -39,6 +39,10 @@ jobs:
         run: cargo build --workspace --all-targets --locked --target "$TARGET"
       - name: Test the workspace
         run: cargo test --workspace --locked --target "$TARGET"
+      - name: Verify inherited KOS authority on the native binary
+        run: cargo test -p nuvo-cli --test rpc_surfaces integrated_start::integrated_native_inherited_unix_control_channel --locked --target "$TARGET"
+      - name: Verify fixture-only stopped settlement on the native binary
+        run: cargo test -p nuvo-cli --features engine-fixture --test rpc_surfaces integrated_start::integrated_successor_seals_a_held_stop_after_verified_settlement --locked --target "$TARGET"
       - name: Verify the native binary with a synthetic provider
         run: cargo test -p nuvo-cli --features engine-fixture --test native_engine --test run_surfaces --locked --target "$TARGET"
 

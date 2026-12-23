@@ -24,6 +24,13 @@ pub trait EvidenceReader {
     fn read_committed(&mut self, row_id: &str) -> Result<Option<CommittedEvidence>, RecoveryError>;
 }
 
+pub struct PendingReturn<'a> {
+    pub row_id: &'a str,
+    pub key: &'a str,
+    pub recorded_at: &'a str,
+    pub receipt: &'a SealedReceipt,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryError {
     Receipt(ReceiptError),
@@ -69,6 +76,19 @@ pub fn recover_direct_in_window(
     timestamp: &str,
     cortex: &mut impl EvidenceReader,
     within_window: &dyn Fn() -> bool,
+) -> Result<SealedReceipt, RecoveryError> {
+    reconcile_direct_return(writer, timestamp, within_window, |intent| {
+        cortex.read_committed(intent.row_id)
+    })
+}
+
+/// Give the direct driver the original validated intent and sealed bytes. The
+/// driver owns Cortex authority and must independently confirm any replay.
+pub fn reconcile_direct_return(
+    writer: &mut Writer,
+    timestamp: &str,
+    within_window: &dyn Fn() -> bool,
+    reconcile: impl FnOnce(PendingReturn<'_>) -> Result<Option<CommittedEvidence>, RecoveryError>,
 ) -> Result<SealedReceipt, RecoveryError> {
     if !within_window() {
         return Err(RecoveryError::Unconfirmed);
@@ -122,9 +142,17 @@ pub fn recover_direct_in_window(
     if !within_window() {
         return Err(RecoveryError::Unconfirmed);
     }
-    let observed = cortex
-        .read_committed(row_id)?
-        .ok_or(RecoveryError::Unconfirmed)?;
+    let observed = reconcile(PendingReturn {
+        row_id,
+        key: intent["data"]["idempotency_key"]
+            .as_str()
+            .ok_or(RecoveryError::MissingIntent)?,
+        recorded_at: intent["timestamp"]
+            .as_str()
+            .ok_or(RecoveryError::MissingIntent)?,
+        receipt: &receipt,
+    })?
+    .ok_or(RecoveryError::Unconfirmed)?;
     if observed.row_id != row_id
         || writer.identity()["run_id"] != observed.run_id
         || claim["data"]["claimant"] != observed.author

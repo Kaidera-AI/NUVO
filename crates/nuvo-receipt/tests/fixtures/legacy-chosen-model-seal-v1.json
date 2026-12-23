@@ -1,0 +1,90 @@
+{
+  "events": [
+    {"schema_version":1,"seq":1,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"lease_acquired","data":{"previous_generation":0}},
+    {"schema_version":1,"seq":2,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"accepted","data":{"source":"kos","profile_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    {"schema_version":1,"seq":3,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"input_recorded","data":{"kind":"task","input_id":"task-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    {"schema_version":1,"seq":4,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"kos","event":"claimed","data":{"cortex_round":7,"claim_incarnation":9,"claimant":"fixture@demo"}},
+    {"schema_version":1,"seq":5,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"turn_started","data":{"turn_id":"turn-1","turn_index":1,"chosen_model":{"wire":"openai-responses","provider":"fixture","model":"requested"}}},
+    {"schema_version":1,"seq":6,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"model_dispatch_intent","data":{"turn_id":"turn-1","model_call_id":"model-1"}},
+    {"schema_version":1,"seq":7,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"model_settled","data":{"turn_id":"turn-1","model_call_id":"model-1","outcome":"completed","elapsed_ms":1,"served_model":{"wire":"openai-responses","provider":"fixture","model":"gateway/served"},"usage":{"input_tokens":2,"output_tokens":3}}},
+    {"schema_version":1,"seq":8,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"run_terminal","data":{"outcome":"completed","elapsed_ms":2}},
+    {"schema_version":1,"seq":9,"timestamp":"2026-11-28T04:46:00Z","lease_generation":1,"identity":{"mode":"kos-integrated","run_id":"01890abc-def0-7123-8abc-1234567890ab","project_id":"demo","worker":"fixture@demo","row_id":"01890abc-def0-7123-8abc-1234567890ac","admission_id":"admission-1","binding_generation":1},"actor":"nuvo","event":"receipt_sealed","data":{"through_seq":8,"receipt_sha256":"db11e002ee1a81d159fde80bc9b1df93b453cc17a2ba21102504082a705670cf"}}
+  ],
+  "receipt": {
+    "schema_version": 1,
+    "identity": {
+      "mode": "kos-integrated",
+      "run_id": "01890abc-def0-7123-8abc-1234567890ab",
+      "project_id": "demo",
+      "worker": "fixture@demo",
+      "row_id": "01890abc-def0-7123-8abc-1234567890ac",
+      "admission_id": "admission-1",
+      "binding_generation": 1
+    },
+    "profile_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "through_seq": 8,
+    "outcome": "completed",
+    "started_at": "2026-11-28T04:46:00Z",
+    "settled_at": "2026-11-28T04:46:00Z",
+    "elapsed_ms": 2,
+    "model_calls": [
+      {
+        "turn_id": "turn-1",
+        "model_call_id": "model-1",
+        "outcome": "completed",
+        "elapsed_ms": 1,
+        "served_model": {
+          "wire": "openai-responses",
+          "provider": "fixture",
+          "model": "gateway/served"
+        },
+        "usage": {
+          "input_tokens": 2,
+          "output_tokens": 3
+        },
+        "chosen_model": {
+          "wire": "openai-responses",
+          "provider": "fixture",
+          "model": "requested"
+        }
+      }
+    ],
+    "tokens": {
+      "known_input_tokens": 2,
+      "known_output_tokens": 3,
+      "calls_without_usage": 0
+    },
+    "files_written": [],
+    "input_hashes": [
+      {
+        "kind": "task",
+        "input_id": "task-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "refusals": [],
+    "observations": [
+      {
+        "seq": 2,
+        "timestamp": "2026-11-28T04:46:00Z",
+        "kind": "accepted"
+      },
+      {
+        "seq": 4,
+        "timestamp": "2026-11-28T04:46:00Z",
+        "kind": "claimed"
+      },
+      {
+        "seq": 5,
+        "timestamp": "2026-11-28T04:46:00Z",
+        "kind": "turn_started"
+      },
+      {
+        "seq": 7,
+        "timestamp": "2026-11-28T04:46:00Z",
+        "kind": "model_settled"
+      }
+    ],
+    "skills_loaded": []
+  }
+}
