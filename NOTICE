@@ -6,7 +6,8 @@ licence text is in the LICENSE file beside this one.
 
 Attributions
 
-Portions of the Responses implementation and context overflow detection are adapted from Pi v1.10.0:
+Portions of the Responses implementation, the context overflow detection and the shape of the
+read, write, edit and bash tools are adapted from Pi v1.10.0:
 https://github.com/earendil-works/pi
 
 MIT License
@@ -34,7 +35,7 @@ SOFTWARE.
 NUVO also learned from many other projects without copying their code. They are
 listed in CREDITS.md.
 
-The licences of everything built into a NUVO program are in the file
+The licences of the dependencies built into the NUVO executable are in the file
 THIRD-PARTY-LICENSES.txt beside it. From the repository, run
 cargo run --offline --locked -p nuvo-notices -- <target> THIRD-PARTY-LICENSES.txt
 to write that file.

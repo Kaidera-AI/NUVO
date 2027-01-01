@@ -1,11 +1,10 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! Scripted Claude API with the request rules from the supplied Claude facts.
-//! This fixture assumes an account with retention and enforces Haiku 5.5's
-//! optional prefix check and uses opaque fixture IDs as signatures.
-//! The work order supplies the empty-text and tool-result-first checks.
-//! The packet gives no numeric minimum for Haiku 4.5's manual thinking budget.
+//! Scripted Claude API with the request rules of the public API documentation, as read in
+//! December 2026. It assumes an account with data retention, enforces the optional prefix check
+//! of Haiku 5.5 and uses made-up ids as signatures. It also refuses empty text blocks and wants
+//! tool results first in a message. The smallest thinking budget of Haiku 4.5 is not checked.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -206,7 +205,7 @@ impl Oracle {
                 .iter()
                 .any(|field| body.get(field).is_some())
         {
-            // The packet gives no exact old-version Sonnet 5.6 sampling defaults.
+            // The sampling defaults of Sonnet 5.6 on the old version are not known here.
             return Err("sampling parameters are unsupported for this model".into());
         }
         if !old_haiku
@@ -289,7 +288,7 @@ impl Oracle {
             for (at, block) in blocks(&message["content"]).into_iter().enumerate() {
                 let path = format!("messages.{index}.content.{at}");
                 match block["type"].as_str() {
-                    // The work order specifies empty text and tool-result ordering.
+                    // Empty text is refused, and tool results come first.
                     Some("text") if block["text"] == "" => {
                         return Err(format!("{path}: empty text block"));
                     }

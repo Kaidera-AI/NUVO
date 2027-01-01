@@ -24,10 +24,6 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.93
-exceptions = [
-    # The offline JSON Schema registry uses this MIT No Attribution utility.
-    { name = "borrow-or-share", version = "=0.2.4", allow = ["MIT-0"] },
-]
 
 [bans]
 multiple-versions = "warn"

@@ -1,11 +1,11 @@
 # Credits
 
 NUVO exists because a lot of people published their work. This file records
-everything that shaped its design, and it says different things about the two
-kinds of source. The project sections give each licence at the exact commit that
-licence was read at. The paper section gives identifiers only: no licence has
-been checked there, and there is no commit to pin. Either way a reader can check
-the claim and its source.
+the work that shaped its design, as far as we know it, and it says different
+things about the two kinds of source. The project sections give each licence at
+the exact commit that licence was read at. The paper section gives identifiers
+only: no licence has been checked there, and there is no commit to pin. Either
+way a reader can check the claim and its source.
 
 Two kinds of entry:
 
@@ -19,18 +19,23 @@ Two kinds of entry:
 | Project | URL | Licence at pin | Pin | Read on |
 |---|---|---|---|---|
 | Pi v1.10.0 | https://github.com/earendil-works/pi | MIT | 23b38e60d350 | 2026-12-22 |
-The Responses implementation and provider context overflow patterns are adapted from this release.
+
+The Responses implementation, the patterns for a context overflow and the shape
+of the read, write, edit and bash tools in `nuvo-chat` are adapted from this release.
 
 All other entries below are references.
+
+NUVO reads the hook form and the skill folders of Claude Code, so that a guard
+or a skill made for it can be used here. No code of it is in NUVO.
 
 How to read the columns. **Pin** is the commit whose licence was read, shortened
 to twelve characters; the full hash is shown once, at the foot of this file.
 **Read on** is the date the licence was actually read: 26 November 2026 for the
 research pass, 27 November 2026 where a licence file was re-read and its content
-hashed. A licence here is what the project states at that pin. Where a
-repository declares no machine-readable licence, the row says what was read
-instead of guessing; such a component is not adopted until its licence file has
-been read and recorded. A row with no pin is a paper, cited by identifier.
+hashed, 22 December 2026 for Pi. A licence here is what the project states at
+that pin. Where a repository declares no machine-readable licence, the row says
+what was read instead of guessing; such a component is not adopted until its
+licence file has been read and recorded. A row with no pin is a paper, cited by identifier.
 
 ## Harnesses and starting points
 
@@ -66,7 +71,7 @@ been read and recorded. A row with no pin is a paper, cited by identifier.
 | Model Context Protocol, Rust SDK | https://github.com/modelcontextprotocol/rust-sdk | Apache-2.0 as declared by the workspace manifest at the pin; `LICENSE` records legacy MIT contributions and separately licensed documentation | e81f92432dd8 | 2026-11-27 |
 | ratatui | https://github.com/ratatui/ratatui | MIT | 87417f360e49 | 2026-11-26 |
 | rust-landlock | https://github.com/landlock-lsm/rust-landlock | MIT OR Apache-2.0, from `LICENSE-MIT` and `LICENSE-APACHE` at the pin | a05c41757855 | 2026-11-27 |
-| bubblewrap | https://github.com/containers/bubblewrap | LGPL, from `COPYING` at the pin; the exact applicable terms are read before adoption | 10041dc38b56 | 2026-11-27 |
+| bubblewrap | https://github.com/containers/bubblewrap | LGPL, from `COPYING` at the pin; NUVO starts the installed program and carries no code of it | 10041dc38b56 | 2026-11-27 |
 | Atuin | https://github.com/atuinsh/atuin | MIT | 21cf3b8ea96a | 2026-11-26 |
 | NVIDIA Switchyard | https://github.com/NVIDIA-NeMo/Switchyard | Apache-2.0 | 435d3b9ac928 | 2026-11-26 |
 | aichat | https://github.com/sigoden/aichat | MIT OR Apache-2.0, from `LICENSE-MIT` and `LICENSE-APACHE` at the pin | 82976d349ad9 | 2026-11-27 |

@@ -13,40 +13,20 @@ publish.workspace = true
 name = "nuvo"
 path = "src/main.rs"
 
-[features]
-engine-fixture = []
-
 [dependencies]
 base64 = "0.22"
+flate2 = "=1.1.11"
 libc = "0.2"
 nuvo-chat = { path = "../nuvo-chat" }
-nuvo-cortex = { path = "../nuvo-cortex" }
-nuvo-engine = { path = "../nuvo-engine" }
-nuvo-guard = { path = "../nuvo-guard" }
-nuvo-journal = { path = "../nuvo-journal" }
-nuvo-loop = { path = "../nuvo-loop" }
-nuvo-provider = { path = "../nuvo-provider" }
-nuvo-receipt = { path = "../nuvo-receipt" }
-nuvo-secrets = { path = "../nuvo-secrets" }
-nuvo-tools = { path = "../nuvo-tools" }
-rustix = { version = "1.1", features = ["fs", "net", "process"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "socks", "macos-system-configuration"] }
+ring = "=0.17.14"
+rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_json_canonicalizer = "0.4.1"
 sha2 = "0.10"
-time = { version = "0.3", features = ["parsing"] }
-uuid = { version = "1.29", features = ["v7"] }
+tar = { version = "=0.4.46", default-features = false }
+tokio = { version = "=1.54.1", features = ["rt", "time"] }
 
 [dev-dependencies]
+rusqlite = { version = "=0.39.0", features = ["bundled"] }
 tempfile = "3.27"
-
-[[test]]
-name = "native_engine"
-path = "tests/native_engine.rs"
-required-features = ["engine-fixture"]
-
-
-[[test]]
-name = "run_surfaces"
-path = "tests/run_surfaces.rs"
-required-features = ["engine-fixture"]

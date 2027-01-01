@@ -1,15 +1,31 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! NUVO does not fetch or replace itself. KOS on the same computer asks for the new version,
-//! checks its signature, installs it and keeps the one before; `nuvo update` hands over to it.
+//! Hand KOS installations back to KOS and update public installations in place.
+
+mod github;
+
+pub(crate) use github::{RECOVER_COMMAND, recover};
 
 use std::{
+    env,
     ffi::{OsStr, OsString},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
 };
+
+use nuvo_chat::process::SpawnLocked;
+
+use super::Refused;
+
+pub(super) const HELP: &str = "\
+Usage: nuvo update [--check] [--back] [--json]
+
+Installs the newest release of NUVO from GitHub after it has checked the signature of the release.
+--check only looks whether one exists; --back returns to the version before the last update, and a
+second --back goes forward again. --json gives the answer in JSON. NUVO needs a folder it may
+write to. If KOS installed NUVO, the request goes to KOS.";
 
 /// The command of KOS, and where its installer puts it.
 #[cfg(target_os = "macos")]
@@ -18,17 +34,46 @@ const KOS: (&str, &str) = ("kos", "/Applications/KOS.app/Contents/Resources/bin/
 const KOS: (&str, &str) = ("kos-ide", "/opt/KOS/resources/bin/kos-ide");
 const WITHOUT_KOS: &str = "NUVO is updated by KOS. Open KOS, Settings, Harnesses.";
 
-/// `None` when the words are not ones of this command. Otherwise KOS takes the place of this
-/// process, so its answer and its exit code are what the person gets.
-pub(crate) fn hand_over(words: Vec<OsString>, path: Option<OsString>) -> Option<ExitCode> {
+/// `Err`: a word `update` does not know.
+pub(crate) fn run(words: Vec<OsString>, path: Option<OsString>) -> Result<ExitCode, Refused> {
     let known = |word: &OsString| {
         ["--check", "--back", "--json"]
             .iter()
             .any(|own| word == own)
     };
-    if !words.iter().all(known) {
-        return None;
+    if let Some((index, word)) = words.iter().enumerate().find(|(_, word)| !known(word)) {
+        return Err(Refused::word(word, index + 1));
     }
+    let json = words.iter().any(|word| word == "--json");
+    let Ok(program) = env::current_exe().and_then(|program| program.canonicalize()) else {
+        return Ok(github::Error::Locate.answer().print(json));
+    };
+    let Some(folder) = program.parent() else {
+        return Ok(github::Error::Locate.answer().print(json));
+    };
+    #[cfg(target_os = "macos")]
+    if folder.file_name() == Some(OsStr::new("MacOS"))
+        && folder.parent().and_then(Path::file_name) == Some(OsStr::new("Contents"))
+    {
+        return Ok(hand_over(words, None, bundled_kos(folder)));
+    }
+    let sibling = neighbour(&program, folder);
+    if sibling.is_some() || folder.join(".lease").is_file() {
+        return Ok(hand_over(words, path, sibling));
+    }
+    let action = match (
+        words.iter().any(|word| word == "--check"),
+        words.iter().any(|word| word == "--back"),
+    ) {
+        (true, true) => return Ok(github::Error::ChooseAction.answer().print(json)),
+        (true, false) => github::Action::Check,
+        (false, true) => github::Action::Back,
+        (false, false) => github::Action::Install,
+    };
+    Ok(github::update(&program, action).print(json))
+}
+
+fn hand_over(words: Vec<OsString>, path: Option<OsString>, sibling: Option<PathBuf>) -> ExitCode {
     // A program that lies in the open project is not KOS, also when the project put itself on the
     // PATH. The home folder is no project.
     let project = std::env::current_dir()
@@ -36,16 +81,46 @@ pub(crate) fn hand_over(words: Vec<OsString>, path: Option<OsString>) -> Option<
         .and_then(|folder| folder.canonicalize().ok())
         .filter(|folder| folder.parent().is_some())
         .filter(|folder| std::env::var_os("HOME").is_none_or(|home| *folder != home));
-    let Some(kos) = find(path.as_deref(), Path::new(KOS.1), project.as_deref()) else {
+    let kos = sibling
+        .filter(|place| executable(place) && !within(place, project.as_deref()))
+        .or_else(|| find(path.as_deref(), Path::new(KOS.1), project.as_deref()));
+    let Some(kos) = kos else {
         eprintln!("{WITHOUT_KOS}");
-        return Some(ExitCode::from(1));
+        return ExitCode::from(1);
     };
-    let failed = Command::new(&kos)
+    // This handoff runs on the main thread before NUVO starts its workers.
+    let failed = nuvo_chat::command(&kos)
         .args(["nuvo", "update"])
         .args(words)
-        .exec();
+        .exec_locked();
     eprintln!("KOS did not start for the update of NUVO: {failed}");
-    Some(ExitCode::from(1))
+    ExitCode::from(1)
+}
+
+/// A link to KOS elsewhere does not make this NUVO part of that installation.
+fn neighbour(program: &Path, folder: &Path) -> Option<PathBuf> {
+    let sibling = folder.join(KOS.0);
+    (sibling != program && sibling.is_file())
+        .then(|| sibling.canonicalize().ok())
+        .flatten()
+        .filter(|real| real.parent() == Some(folder))
+}
+
+/// The command inside the app, rather than the case-insensitively named app beside NUVO.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bundled_kos(folder: &Path) -> Option<PathBuf> {
+    let kos = folder.join("../Resources/bin/kos");
+    kos.is_file().then_some(kos)
+}
+
+fn executable(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn within(file: &Path, project: Option<&Path>) -> bool {
+    let theirs = |file: PathBuf| project.is_some_and(|project| file.starts_with(project));
+    file.canonicalize().is_ok_and(theirs)
 }
 
 /// Only whole addresses count.
@@ -54,18 +129,17 @@ fn find(path: Option<&OsStr>, installed: &Path, project: Option<&Path>) -> Optio
         .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(KOS.0))
         .chain([installed.to_owned()])
-        .find(|file| {
-            let theirs = |file: PathBuf| project.is_some_and(|project| file.starts_with(project));
-            file.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-                && !file.canonicalize().is_ok_and(theirs)
-        })
+        .find(|file| executable(file) && !within(file, project))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{KOS, find};
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    use super::{KOS, bundled_kos, find, neighbour};
+    use std::{
+        fs,
+        os::unix::{fs::PermissionsExt, fs::symlink},
+        path::Path,
+    };
 
     fn program(folder: &Path, mode: u32) {
         fs::create_dir_all(folder).unwrap();
@@ -93,6 +167,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_real_neighbour_or_the_bundled_command_counts_as_kos() {
+        let folder = tempfile::tempdir().unwrap();
+        // On a Mac the way to it leads over a link; NUVO asks with its real place.
+        let home = folder.path().canonicalize().unwrap();
+        let nuvo = home.join("nuvo");
+        fs::write(&nuvo, "").unwrap();
+        program(&home, 0o755);
+        assert_eq!(neighbour(&nuvo, &home), Some(home.join(KOS.0)));
+
+        let elsewhere = home.join("elsewhere");
+        program(&elsewhere, 0o755);
+        fs::remove_file(home.join(KOS.0)).unwrap();
+        symlink(elsewhere.join(KOS.0), home.join(KOS.0)).unwrap();
+        assert_eq!(neighbour(&nuvo, &home), None);
+
+        let contents = home.join("KOS.app/Contents");
+        let macos = contents.join("MacOS");
+        let command = contents.join("Resources/bin");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&command).unwrap();
+        fs::write(command.join("kos"), "").unwrap();
+        assert_eq!(
+            bundled_kos(&macos),
+            Some(macos.join("../Resources/bin/kos"))
+        );
+    }
+
+    #[test]
     fn a_file_that_cannot_start_and_a_relative_folder_are_passed_over() {
         let home = tempfile::tempdir().unwrap();
         program(home.path(), 0o644);
@@ -100,6 +202,158 @@ mod tests {
             find(Some(home.path().as_os_str()), Path::new("/nowhere"), None),
             None
         );
-        assert_eq!(find(Some(".:bin:".as_ref()), Path::new("/nowhere"), None), None);
+        assert_eq!(
+            find(Some(".:bin:".as_ref()), Path::new("/nowhere"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_folder_named_like_kos_is_not_a_program() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        fs::create_dir_all(bin.join(KOS.0)).unwrap();
+        fs::set_permissions(bin.join(KOS.0), fs::Permissions::from_mode(0o755)).unwrap();
+        // Alone the folder counts for nothing.
+        assert_eq!(
+            find(Some(bin.as_os_str()), Path::new("/nowhere"), None),
+            None
+        );
+        // And the search still goes on to a real program after it.
+        let installed = home.path().join("opt");
+        program(&installed, 0o755);
+        let place = installed.join(KOS.0);
+        assert_eq!(
+            find(Some(bin.as_os_str()), &place, None),
+            Some(place.clone())
+        );
+    }
+
+    #[test]
+    fn a_bundle_without_its_command_has_no_kos() {
+        let home = tempfile::tempdir().unwrap();
+        let macos = home.path().join("KOS.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        assert_eq!(bundled_kos(&macos), None);
+    }
+
+    #[test]
+    fn the_version_output_limit_is_256_bytes() {
+        use super::github::{Action, update};
+        // "nuvo 0.3.0 (" plus ")" plus "\n" is 14 bytes; the rest is a hex commit tag.
+        let version_line = |total: usize| {
+            let commit = "a".repeat(total - 14);
+            format!("#!/bin/sh\nprintf 'nuvo 0.3.0 ({commit})\\n'\n")
+        };
+        for (total, code) in [(255, "back"), (256, "back"), (257, "failed")] {
+            let home = tempfile::tempdir().unwrap();
+            let program = home.path().join("nuvo");
+            let before = home.path().join("nuvo.before");
+            fs::write(&before, "#!/bin/sh\nprintf 'nuvo 0.2.9\\n'\n").unwrap();
+            fs::set_permissions(&before, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(&program, version_line(total)).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let answer = serde_json::to_value(update(&program, Action::Back)).unwrap();
+            assert_eq!(
+                answer["code"], code,
+                "a version line of {total} bytes: {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_word_is_numbered_from_one_after_update() {
+        use std::ffi::OsString;
+        // main.rs calls run with the words after "update", and hand_over starts
+        // "kos nuvo update" with the same words: both rely on the place counting those.
+        for (words, place) in [
+            (vec![OsString::from("--bogus")], 1),
+            (
+                vec![OsString::from("--check"), OsString::from("--bogus")],
+                2,
+            ),
+        ] {
+            match super::run(words, None) {
+                Err(crate::Refused::Word(word, at)) => {
+                    assert_eq!(word, "--bogus");
+                    assert_eq!(at, place);
+                }
+                _ => panic!("a word update does not know must be refused"),
+            }
+        }
+    }
+
+    #[test]
+    fn words_outside_ascii_empty_and_huge_are_refused_and_never_repeated() {
+        use std::{
+            ffi::{OsStr, OsString},
+            os::unix::ffi::OsStringExt,
+        };
+        // Not valid UTF-8, as a key in the wrong place would be.
+        let word = OsString::from_vec(b"--key-\xff".to_vec());
+        match super::run(vec![word.clone()], None) {
+            Err(crate::Refused::Word(got, place)) => {
+                assert_eq!(got, word);
+                assert_eq!(place, 1);
+            }
+            _ => panic!("a word update does not know must be refused"),
+        }
+        // main.rs does not put such a word into its message, and neither an empty nor a
+        // megabyte-long one.
+        assert_eq!(crate::shown(OsStr::new(&word)), None);
+        let empty = OsString::new();
+        assert!(matches!(
+            super::run(vec![empty.clone()], None),
+            Err(crate::Refused::Word(_, 1))
+        ));
+        assert_eq!(crate::shown(OsStr::new(&empty)), None);
+        let huge = OsString::from("x".repeat(1_000_000));
+        assert!(matches!(
+            super::run(vec![huge.clone()], None),
+            Err(crate::Refused::Word(_, 1))
+        ));
+        assert_eq!(crate::shown(OsStr::new(&huge)), None);
+    }
+
+    #[test]
+    fn only_a_clean_option_word_is_repeated_in_a_refusal() {
+        use std::ffi::OsStr;
+        // main.rs's shown() decides whether a refused word is named in the message, so a
+        // key in the wrong place never lands in an error: only "--" plus lowercase
+        // letters and dashes, at most 24 bytes, may be repeated.
+        let shown = |word: &str| crate::shown(OsStr::new(word));
+        let at_the_limit = format!("--{}", "a".repeat(22));
+        let over_the_limit = format!("--{}", "a".repeat(23));
+        for (word, expected) in [
+            ("--check", Some("--check")),
+            ("--with-dash", Some("--with-dash")),
+            (at_the_limit.as_str(), Some(at_the_limit.as_str())),
+            ("--", None),
+            ("--ABC", None),
+            ("--1a", None),
+            ("--a_b", None),
+            ("--café", None),
+            (over_the_limit.as_str(), None),
+        ] {
+            assert_eq!(shown(word).as_deref(), expected, "shown({word:?})");
+        }
+    }
+
+    mod main {
+        use std::ffi::OsString;
+
+        #[test]
+        fn no_words_names_only_the_first_word_even_when_more_follow() {
+            let words = ["a", "b", "c"].map(OsString::from).to_vec();
+            let shown = words.clone();
+            let Err(crate::Refused::Word(word, place)) = crate::no_words(words) else {
+                panic!("{shown:?} after a command that takes no word must be refused");
+            };
+            assert_eq!(
+                (word, place),
+                (OsString::from("a"), 1),
+                "only the first word is named, at place 1"
+            );
+        }
     }
 }

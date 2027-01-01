@@ -9,3 +9,13 @@ NUVO is written in Rust, all of it: the program, its tools and its tests. Do not
 - Keys, tokens and the contents of chats never go into a log, an error, a test or a commit.
 - What NUVO promises about safety stands in README.md. A change that weakens a promise changes that text in the same commit.
 - New files begin with the two licence lines that the other files have.
+
+The modules below are in `crates/nuvo-chat/src`.
+
+| Interface | Module |
+|---|---|
+| Provider HTTP formats | `completions.rs`, `responses.rs` and `messages.rs` build requests and read replies. |
+| Model tool calls | `tools.rs` defines the tool names and arguments and dispatches calls. |
+| External programs | `shell.rs` runs Bash, `guard.rs` speaks JSON over standard input and output to the owner's guard, and `cortex.rs` calls Cortex for chat memory and team rules. |
+| Roles in an order | `order.rs` runs the worker and starts the planner and reviewer through `order/second.rs`. |
+| Closed box | `sandbox.rs` controls file access and starts commands through `sandbox/linux.rs` or `sandbox/mac.rs`. |

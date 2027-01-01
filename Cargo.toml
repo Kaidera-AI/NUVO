@@ -4,23 +4,14 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/nuvo-answers",
     "crates/nuvo-chat",
     "crates/nuvo-cli",
-    "crates/nuvo-cortex",
-    "crates/nuvo-engine",
-    "crates/nuvo-guard",
-    "crates/nuvo-journal",
-    "crates/nuvo-loop",
     "crates/nuvo-notices",
-    "crates/nuvo-provider",
-    "crates/nuvo-receipt",
-    "crates/nuvo-secrets",
-    "crates/nuvo-skills",
-    "crates/nuvo-tools",
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.27"
 edition = "2024"
 rust-version = "1.99.1"
 license = "Apache-2.0"

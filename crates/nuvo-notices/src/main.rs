@@ -16,16 +16,6 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const LICENCE_PREFIXES: &[&str] = &["LICEN", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE"];
 
-// These published packages omit licence files. Use the upstream project text,
-// or the chosen licence where the upstream project has no file.
-const FALLBACKS: &[(&str, &str)] = &[
-    ("jsonschema-regex", "licences/jsonschema.txt"),
-    ("jsonschema-value", "licences/jsonschema.txt"),
-    ("uuid-simd", "licences/simd.txt"),
-    ("vsimd", "licences/simd.txt"),
-    ("unicode-casefold", "../LICENSE"), // MIT/Apache-2.0, used under Apache-2.0
-];
-
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
@@ -47,6 +37,10 @@ struct Notices {
     texts: Vec<(String, Vec<String>)>,
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the release notices tool runs commands serially"
+)]
 fn command_output(program: &str, args: &[&str]) -> Result<String> {
     let output = Command::new(program)
         .args(args)
@@ -64,15 +58,6 @@ fn command_output(program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn read_text(path: &Path, lossy: bool) -> Result<String> {
-    let text = if lossy {
-        String::from_utf8_lossy(&fs::read(path)?).into_owned()
-    } else {
-        fs::read_to_string(path)?
-    };
-    Ok(text.replace("\r\n", "\n").replace('\r', "\n").trim().into())
-}
-
 fn sorted_paths(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = fs::read_dir(dir)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -83,7 +68,9 @@ fn sorted_paths(dir: &Path) -> Result<Vec<PathBuf>> {
 
 fn read_licences(path: &Path, texts: &mut Vec<String>) -> Result<()> {
     if path.is_file() {
-        texts.push(read_text(path, true)?);
+        let bytes = fs::read(path)?;
+        let text = String::from_utf8_lossy(&bytes);
+        texts.push(text.replace("\r\n", "\n").replace('\r', "\n").trim().into());
     } else if path.is_dir() {
         for child in sorted_paths(path)? {
             // A link to a folder is not followed.
@@ -114,11 +101,6 @@ fn package_notices<'a>(packages: impl IntoIterator<Item = &'a Package>) -> Resul
             {
                 read_licences(&path, &mut texts)?;
             }
-        }
-        if texts.is_empty()
-            && let Some((_, file)) = FALLBACKS.iter().find(|(name, _)| *name == package.name)
-        {
-            texts.push(read_text(&Path::new("packaging").join(file), false)?);
         }
         if texts.is_empty() {
             missing.push(name);
@@ -152,7 +134,7 @@ fn package_notices<'a>(packages: impl IntoIterator<Item = &'a Package>) -> Resul
     Ok(notices)
 }
 
-fn run(target: &str, result: &Path) -> Result<()> {
+fn dependency_notices(target: &str) -> Result<Notices> {
     let tree = command_output(
         "cargo",
         &[
@@ -192,11 +174,15 @@ fn run(target: &str, result: &Path) -> Result<()> {
     )?;
     let mut packages = serde_json::from_str::<Metadata>(&metadata)?.packages;
     packages.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
-    let notices =
-        package_notices(packages.iter().filter(|p| {
+    package_notices(
+        packages.iter().filter(|p| {
             p.source.is_some() && used.contains(&(p.name.as_str(), p.version.as_str()))
-        }))?;
+        }),
+    )
+}
 
+fn run(target: &str, result: &Path) -> Result<()> {
+    let notices = dependency_notices(target)?;
     let version = command_output("rustc", &["--version"])?;
     let rust = rust_notices::read()?;
     let rust_names = rust
@@ -262,6 +248,34 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_dependencies_have_licence_texts() {
+        let rust = command_output("rustc", &["-vV"]).unwrap();
+        let host = rust
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .unwrap();
+        let notices = dependency_notices(host).unwrap();
+        assert!(
+            notices
+                .packages
+                .iter()
+                .any(|line| line.starts_with("reqwest "))
+        );
+        assert!(
+            notices
+                .packages
+                .iter()
+                .any(|line| line.starts_with("flate2 "))
+        );
+        assert!(
+            !notices
+                .packages
+                .iter()
+                .any(|line| { line.starts_with("jsonschema ") || line.starts_with("tempfile ") })
+        );
+    }
 
     #[test]
     fn missing_licence_names_the_package() {

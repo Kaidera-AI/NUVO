@@ -1,0 +1,11 @@
+# Copyright 2026 Kaidera AI
+# SPDX-License-Identifier: Apache-2.0
+
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "use SpawnLocked::spawn_locked to protect pipes on macOS" },
+    { path = "std::process::Command::output", reason = "set the streams explicitly, use spawn_locked, then wait_with_output" },
+    { path = "std::process::Command::status", reason = "use spawn_locked, then wait" },
+    { path = "std::os::unix::process::CommandExt::exec", reason = "use SpawnLocked::exec_locked to protect pipes on macOS" },
+    { path = "std::io::pipe", reason = "use nuvo_chat::process::pipe to protect pipes on macOS" },
+    { path = "std::fs::remove_dir_all", reason = "use fusion::copy::remove_folder, which leaves what is mounted in the folder" },
+]
