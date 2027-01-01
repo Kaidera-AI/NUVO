@@ -69,7 +69,6 @@ fn main() -> ExitCode {
             |words| update::run(words, env::var_os("PATH")),
             args,
         ),
-        Some(update::RECOVER_COMMAND) => update::recover(),
         Some("__end-mcp") if args.next().is_none() => {
             nuvo_chat::end_mcp_when_left();
             ExitCode::SUCCESS
@@ -197,6 +196,7 @@ NUVO_PLAN=chatgpt and NUVO_MODEL.";
 
 /// A chat for a host that speaks the Agent Client Protocol, such as KOS.
 fn chat() -> ExitCode {
+    update::start();
     match nuvo_chat::Config::from_env() {
         Ok(config) => {
             nuvo_chat::serve(config, io::stdin().lock(), Box::new(io::stdout()));
@@ -221,7 +221,8 @@ NUVO_PROVIDER_KEY, NUVO_PROVIDER_FORMAT and NUVO_MODEL.
   nuvo plan        use your ChatGPT plan instead of a key: nuvo plan sign-in chatgpt,
                    then NUVO_PLAN=chatgpt and NUVO_MODEL; models, status and sign-out too
   nuvo update      install the newest release; --check only looks, --back returns to the
-                   version before, --json gives a reply for programs
+                   version before, --by-itself or --ask says how NUVO updates itself,
+                   --json gives a reply for programs
   nuvo --version   the version
 
 Each command explains itself: nuvo run --help shows every option of an order.
@@ -229,7 +230,7 @@ More: https://github.com/Kaidera-AI/NUVO";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: nuvo --help | --version | acp | run {} | answer [--account -] | plan {} [--json] | update [--check] [--back] [--json] | choose",
+        "Usage: nuvo --help | --version | acp | run {} | answer [--account -] | plan {} [--json] | update [--check] [--back] [--by-itself|--ask] [--json] | choose",
         run::ORDER_ARGUMENTS,
         plan::ARGUMENTS
     );

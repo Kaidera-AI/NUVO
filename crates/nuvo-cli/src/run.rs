@@ -73,7 +73,11 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     };
     match arm_order_signals() {
-        Ok(()) => ExitCode::from(order.run(&ORDER_STOPPED)),
+        Ok(()) => {
+            // A run starts like a chat: the version checks itself and looks once a day.
+            crate::update::start();
+            ExitCode::from(order.run(&ORDER_STOPPED))
+        }
         Err(()) => ExitCode::from(nuvo_chat::order_not_started(
             "NUVO could not handle stop signals.",
         )),

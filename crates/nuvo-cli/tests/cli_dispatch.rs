@@ -13,7 +13,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
 };
 
 #[test]
@@ -63,7 +62,7 @@ fn binary_dispatches_version_acp_run_and_update() {
     let reply: serde_json::Value = serde_json::from_slice(&update.stdout).unwrap();
     assert_eq!(
         reply["output"],
-        "Use either --check or --back with nuvo update."
+        "Use either --check, --back or --file with nuvo update."
     );
 }
 
@@ -266,7 +265,10 @@ fn every_command_prints_its_own_help_and_names_a_word_it_does_not_know() {
             "plan",
             "Usage: nuvo plan sign-in chatgpt | models chatgpt | status chatgpt | sign-out chatgpt\n",
         ),
-        ("update", "Usage: nuvo update [--check] [--back] [--json]\n"),
+        (
+            "update",
+            "Usage: nuvo update [--check] [--back] [--file <package.tar.gz>] [--by-itself | --ask] [--json]\n",
+        ),
         ("choose", "Usage: nuvo choose\n"),
     ] {
         let help = invoke(&[command, "--help"]);
@@ -394,6 +396,7 @@ fn only_the_resolved_program_folder_decides_who_updates() {
     let invoke_in = |folder: &Path, args: &[&str]| {
         Command::new(&link)
             .current_dir(folder)
+            .env("HOME", root.path())
             .env("PATH", root.path())
             .env("NUVO_PROVIDER_KEY", " with the key")
             .arg("update")
@@ -451,58 +454,41 @@ fn private_install() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
-fn interrupting_the_installed_probe_puts_the_running_program_back() {
-    if !cfg!(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64"),
-    )) {
-        return;
-    }
+fn a_package_whose_list_does_not_hold_up_changes_nothing() {
     let (root, program) = private_install();
+    let packages = root.path().join("packages");
+    fs::create_dir(&packages).unwrap();
+    fs::write(
+        packages.join("SHA256SUMS"),
+        "0  nuvo-0.1.0-x86_64-linux.tar.gz\n",
+    )
+    .unwrap();
+    fs::write(packages.join("SHA256SUMS.sig"), "not a signature\n").unwrap();
+    let file = packages.join("nuvo-0.1.0-x86_64-linux.tar.gz");
+    fs::write(&file, b"nothing").unwrap();
     let inode = program.metadata().unwrap().ino();
-    let before = program.with_extension("before");
-    let script = "#!/bin/sh\ncase \"$0\" in *.before|*.update-new) printf 'nuvo 0.1.0\\n';; *) : > started; /bin/sleep 2; exit 1;; esac\n";
-    fs::write(&before, script).unwrap();
-    fs::set_permissions(&before, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut update = Command::new(&program)
-        .args(["update", "--back"])
-        .current_dir(root.path())
-        .stdout(Stdio::null())
-        .spawn()
+    let output = Command::new(&program)
+        .args(["update", "--file"])
+        .arg(&file)
+        .args(["--json"])
+        .env("HOME", root.path())
+        .output()
         .unwrap();
-    let started = root.path().join("started");
-    wait_until(|| started.exists());
-    assert_ne!(program.metadata().unwrap().ino(), inode);
-    update.kill().unwrap();
-    update.wait().unwrap();
-    wait_until(|| program.metadata().is_ok_and(|meta| meta.ino() == inode));
-    assert_eq!(fs::read_to_string(&before).unwrap(), script);
+    assert_eq!(output.status.code(), Some(1));
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["code"], "not_genuine", "{reply}");
+    assert_eq!(program.metadata().unwrap().ino(), inode);
+    assert!(!root.path().join(".local/share/nuvo/0.1.0").exists());
 
-    fs::write(&before, "#!/bin/sh\nprintf 'nuvo 0.1.0\\n'\n").unwrap();
-    // What the first one left behind may hold its lock for a moment. The lock is not tried here: a
-    // program that another test starts just then would hold it on.
-    let mut reply = serde_json::Value::Null;
-    wait_until(|| {
-        let result = Command::new(&program)
-            .args(["update", "--back", "--json"])
-            .output()
-            .unwrap();
-        reply = serde_json::from_slice(&result.stdout).unwrap();
-        reply["code"] != "busy"
-    });
-    assert_eq!(reply["code"], "back", "{reply}");
-    assert_eq!(before.metadata().unwrap().ino(), inode);
-}
-
-fn wait_until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready() {
-        assert!(
-            Instant::now() < deadline,
-            "NUVO did not finish the expected update step"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    // --file says what it needs when no path follows it.
+    let output = Command::new(&program)
+        .args(["update", "--file"])
+        .env("HOME", root.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("Use --file with the path"), "{said}");
 }
 
 /// The signature of the release is checked after the download, so any way there will do.
@@ -535,4 +521,21 @@ fn an_update_goes_through_the_proxy_of_the_computer() {
     assert!(said.contains("no_connection"), "{said}");
     let first = asked.try_recv();
     assert_eq!(first.as_deref(), Ok("CONNECT github.com:443 HTTP/1.1\r\n"));
+}
+
+#[test]
+fn a_home_that_is_reached_through_a_link_has_its_place() {
+    let (root, program) = private_install();
+    let real = root.path().join("real-home");
+    fs::create_dir(&real).unwrap();
+    let home = root.path().join("home");
+    symlink(&real, &home).unwrap();
+    let output = Command::new(&program)
+        .args(["update", "--back", "--json"])
+        .env("HOME", &home)
+        .env_remove("NUVO_HOME")
+        .output()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(reply["code"], "not_writable", "{reply}");
 }

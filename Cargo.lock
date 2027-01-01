@@ -656,11 +656,11 @@ dependencies = [
 
 [[package]]
 name = "nuvo-answers"
-version = "0.2.27"
+version = "0.2.29"
 
 [[package]]
 name = "nuvo-chat"
-version = "0.2.27"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "nuvo-answers",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-cli"
-version = "0.2.27"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "nuvo-notices"
-version = "0.2.27"
+version = "0.2.29"
 dependencies = [
  "serde",
  "serde_json",

@@ -5,9 +5,9 @@
 //! be allowed for the chat. GUARDED asks every time.
 
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Component, Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -825,10 +825,23 @@ fn one_of(list: &[&str], command: &str) -> Option<String> {
 
 /// Some files hold secrets only at their own place.
 fn private_name(command: &str) -> Option<String> {
-    command
-        .split(|c| !path_character(c))
-        .find(|path| private(path))
-        .map(str::to_owned)
+    let mut rest = command;
+    while let Some(start) = rest.find(path_character) {
+        rest = &rest[start..];
+        let end = rest.find(|c| !path_character(c)).unwrap_or(rest.len());
+        let word = &rest[..end];
+        // Program code calls `.env` on a name, as in `command.env("A", x)`. A file name that ends
+        // in `.env` follows no bracket, and one that starts with it stays private in any case.
+        let called = !word.starts_with(".env")
+            && !word.contains('/')
+            && word.ends_with(".env")
+            && rest[end..].starts_with('(');
+        if !called && private(word) {
+            return Some(word.to_owned());
+        }
+        rest = &rest[end..];
+    }
+    None
 }
 
 fn path_character(c: char) -> bool {
@@ -1694,14 +1707,35 @@ pub fn private(path: &str) -> bool {
             "locale" | "locales" | "i18n" | "l10n" | "lang" | "translation" | "translations"
         )
     });
-    if !page && parts.iter().any(|part| holds_a_key(part)) {
-        return true;
+    parts.iter().any(|name| {
+        let (holds, named) = of_part(name);
+        // A folder of source files that is only called `credentials` holds no secrets.
+        !page && holds || named && !(source && *name == "credentials")
+    })
+}
+
+/// What one part of a path says: it holds a key, or it has the name of a private file. Both depend
+/// on the part alone. A walk of a project asks the same parts again and again, so they are kept.
+fn of_part(name: &str) -> (bool, bool) {
+    static KNOWN: LazyLock<Mutex<HashMap<String, (bool, bool)>>> = LazyLock::new(Default::default);
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&says) = known().get(name) {
+        return says;
     }
-    parts.iter().any(|part| {
-        let name = part;
+    let named = {
         // A copy of a key is a key. What is ordinary only under its exact name is asked by that name.
         let part = &COPY.replace(name, "");
-        let env = name.starts_with(".env") && !name.ends_with(".example");
+        // `.env` and names that start with it count, and so does a name that ends in `.env`, such
+        // as `prod.env` or `config/staging.env`, also as a copy. A word of program code that looks
+        // like such a name, such as `process.env` or `import.meta.env`, does not.
+        let env = !name.ends_with(".example")
+            && (part.starts_with(".env")
+                || part.strip_suffix(".env").is_some_and(|stem| {
+                    !matches!(stem, "example" | "sample" | "template" | "process" | "meta")
+                        && !stem.ends_with(".meta")
+                        // A quoted word of a command, such as `'cat .env'`, is no file name.
+                        && !stem.contains(char::is_whitespace)
+                }));
         let key = [
             ".pem",
             ".key",
@@ -1720,7 +1754,7 @@ pub fn private(path: &str) -> bool {
             || part.starts_with("id_ed25519")
             || part.starts_with("id_ecdsa")
             || part.starts_with("id_dsa")
-            || part.starts_with("credentials") && !(source && *name == "credentials")
+            || part.starts_with("credentials")
             || part.starts_with(".credentials")
             || part
                 .strip_prefix("secrets.")
@@ -1746,7 +1780,14 @@ pub fn private(path: &str) -> bool {
                     | "environ"
                     | "terraform.tfstate"
             )
-    })
+    };
+    let says = (holds_a_key(name), named);
+    let mut known = known();
+    if known.len() >= 200_000 {
+        known.clear();
+    }
+    known.insert(name.to_owned(), says);
+    says
 }
 
 pub fn private_path(path: &Path) -> bool {
@@ -3001,6 +3042,68 @@ mod tests {
             assert!(!private(path), "{path}");
         }
         assert_eq!(lane("grep -rn password src"), Lane::Fast);
+    }
+
+    #[test]
+    fn a_file_whose_name_ends_in_env_is_private() {
+        for path in [
+            "prod.env",
+            "./prod.env",
+            "/project/prod.env",
+            "config/staging.env",
+            "PROD.ENV",
+            "Config/Staging.Env",
+            "deploy/app.local.env",
+            "prod.env.bak",
+            "config/staging.env.old",
+            "prod.env.1",
+            "prod.env~",
+            "prod.env.backup",
+        ] {
+            assert!(private(path), "{path}");
+            assert_ne!(lane(&format!("cat {path}")), Lane::Fast, "{path}");
+        }
+        // Names of example, sample and template files are ordinary, and so are the words of
+        // program code that look like such a name.
+        for path in [
+            "example.env",
+            "sample.env",
+            "template.env",
+            "EXAMPLE.ENV",
+            "config/template.env",
+            "example.env.bak",
+            ".env.example",
+            "process.env",
+            "meta.env",
+            "import.meta.env",
+            "cat .env",
+        ] {
+            assert!(!private(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_program_code_that_ends_in_env_stays_ordinary() {
+        for command in [
+            "rg process.env src",
+            "rg import.meta.env src",
+            "rg meta.env src",
+            "rg -n process.env",
+            "grep -rn 'process.env.NODE_ENV' src",
+            "rg example.env src",
+        ] {
+            assert_eq!(lane(command), Lane::Fast, "{command}");
+            assert_eq!(risk(command), None, "{command}");
+        }
+        for command in [
+            "rg prod.env src",
+            "cat config/staging.env",
+            "grep -rn 'PROD.ENV' .",
+            "rg 'staging.env' config",
+        ] {
+            assert_ne!(lane(command), Lane::Fast, "{command}");
+            assert!(risk(command).is_some(), "{command}");
+        }
     }
 
     #[test]

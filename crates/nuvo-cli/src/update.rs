@@ -1,11 +1,9 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-//! Hand KOS installations back to KOS and update public installations in place.
+//! Hand KOS installations back to KOS and keep the versions of public installations in one place.
 
 mod github;
-
-pub(crate) use github::{RECOVER_COMMAND, recover};
 
 use std::{
     env,
@@ -20,12 +18,19 @@ use nuvo_chat::process::SpawnLocked;
 use super::Refused;
 
 pub(super) const HELP: &str = "\
-Usage: nuvo update [--check] [--back] [--json]
+Usage: nuvo update [--check] [--back] [--file <package.tar.gz>] [--by-itself | --ask] [--json]
 
 Installs the newest release of NUVO from GitHub after it has checked the signature of the release.
 --check only looks whether one exists; --back returns to the version before the last update, and a
-second --back goes forward again. --json gives the answer in JSON. NUVO needs a folder it may
-write to. If KOS installed NUVO, the request goes to KOS.";
+second --back goes forward again. --file installs a package you already have, with SHA256SUMS and
+SHA256SUMS.sig beside it, and no network. --json gives the answer in JSON. If KOS installed NUVO,
+the request goes to KOS.
+
+A NUVO that runs from its own place checks at every start of a chat or a run that its version
+still passes the signed list, and starts the version before if it does not. It also looks for a
+new version once a day, at a start, without delaying it. --by-itself, the default, installs it,
+and the next start says which version runs and that it is new. --ask only says at the next start
+that a new version is there, and how to get it. The choice lies in NUVO's own place.";
 
 /// The command of KOS, and where its installer puts it.
 #[cfg(target_os = "macos")]
@@ -34,17 +39,46 @@ const KOS: (&str, &str) = ("kos", "/Applications/KOS.app/Contents/Resources/bin/
 const KOS: (&str, &str) = ("kos-ide", "/opt/KOS/resources/bin/kos-ide");
 const WITHOUT_KOS: &str = "NUVO is updated by KOS. Open KOS, Settings, Harnesses.";
 
+/// Before a chat or a run: a version in NUVO's own place checks itself and looks for a new one.
+pub(crate) fn start() {
+    if let Ok(program) = env::current_exe().and_then(|program| program.canonicalize()) {
+        github::start(&program);
+    }
+}
+
 /// `Err`: a word `update` does not know.
 pub(crate) fn run(words: Vec<OsString>, path: Option<OsString>) -> Result<ExitCode, Refused> {
-    let known = |word: &OsString| {
-        ["--check", "--back", "--json"]
+    let json = words.iter().any(|word| word == "--json");
+    let mut file: Option<PathBuf> = None;
+    let mut mode: Option<github::Mode> = None;
+    let mut index = 0;
+    while index < words.len() {
+        let word = &words[index];
+        if word == "--file" {
+            let Some(value) = words.get(index + 1) else {
+                return Ok(github::Error::NoFile.answer().print(json));
+            };
+            file = Some(PathBuf::from(value));
+            index += 2;
+            continue;
+        }
+        if word == "--ask" || word == "--by-itself" {
+            mode = Some(if word == "--ask" {
+                github::Mode::Ask
+            } else {
+                github::Mode::ByItself
+            });
+            index += 1;
+            continue;
+        }
+        if !["--check", "--back", "--json"]
             .iter()
             .any(|own| word == own)
-    };
-    if let Some((index, word)) = words.iter().enumerate().find(|(_, word)| !known(word)) {
-        return Err(Refused::word(word, index + 1));
+        {
+            return Err(Refused::word(word, index + 1));
+        }
+        index += 1;
     }
-    let json = words.iter().any(|word| word == "--json");
     let Ok(program) = env::current_exe().and_then(|program| program.canonicalize()) else {
         return Ok(github::Error::Locate.answer().print(json));
     };
@@ -57,18 +91,36 @@ pub(crate) fn run(words: Vec<OsString>, path: Option<OsString>) -> Result<ExitCo
     {
         return Ok(hand_over(words, None, bundled_kos(folder)));
     }
+    // A version in NUVO's own place is NUVO's to change; any other install belongs to KOS.
+    let ours = github::in_store(&program);
+    // The choice how NUVO updates itself belongs to NUVO's own place, not to KOS and not to a
+    // package that came with a project.
+    if let Some(mode) = mode {
+        let with_action = file.is_some()
+            || ["--check", "--back"]
+                .iter()
+                .any(|own| words.iter().any(|word| word == own));
+        if with_action {
+            return Ok(github::Error::ChooseAction.answer().print(json));
+        }
+        return Ok(github::set_mode_for(&program, mode).print(json));
+    }
     let sibling = neighbour(&program, folder);
-    if sibling.is_some() || folder.join(".lease").is_file() {
+    if !ours && (sibling.is_some() || folder.join(".lease").is_file()) {
         return Ok(hand_over(words, path, sibling));
     }
     let action = match (
         words.iter().any(|word| word == "--check"),
         words.iter().any(|word| word == "--back"),
+        &file,
     ) {
-        (true, true) => return Ok(github::Error::ChooseAction.answer().print(json)),
-        (true, false) => github::Action::Check,
-        (false, true) => github::Action::Back,
-        (false, false) => github::Action::Install,
+        (true, true, _) | (true, false, Some(_)) | (false, true, Some(_)) => {
+            return Ok(github::Error::ChooseAction.answer().print(json));
+        }
+        (true, false, None) => github::Action::Check,
+        (false, true, None) => github::Action::Back,
+        (false, false, Some(file)) => github::Action::File(file),
+        (false, false, None) => github::Action::Install,
     };
     Ok(github::update(&program, action).print(json))
 }
@@ -239,24 +291,20 @@ mod tests {
 
     #[test]
     fn the_version_output_limit_is_256_bytes() {
-        use super::github::{Action, update};
         // "nuvo 0.3.0 (" plus ")" plus "\n" is 14 bytes; the rest is a hex commit tag.
         let version_line = |total: usize| {
             let commit = "a".repeat(total - 14);
             format!("#!/bin/sh\nprintf 'nuvo 0.3.0 ({commit})\\n'\n")
         };
-        for (total, code) in [(255, "back"), (256, "back"), (257, "failed")] {
+        for (total, known) in [(255, true), (256, true), (257, false)] {
             let home = tempfile::tempdir().unwrap();
             let program = home.path().join("nuvo");
-            let before = home.path().join("nuvo.before");
-            fs::write(&before, "#!/bin/sh\nprintf 'nuvo 0.2.9\\n'\n").unwrap();
-            fs::set_permissions(&before, fs::Permissions::from_mode(0o755)).unwrap();
             fs::write(&program, version_line(total)).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-            let answer = serde_json::to_value(update(&program, Action::Back)).unwrap();
             assert_eq!(
-                answer["code"], code,
-                "a version line of {total} bytes: {answer}"
+                super::github::probe(&program).is_some(),
+                known,
+                "a version line of {total} bytes"
             );
         }
     }
@@ -355,5 +403,30 @@ mod tests {
                 "only the first word is named, at place 1"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use std::ffi::OsString;
+
+    #[test]
+    fn the_choice_how_nuvo_updates_itself_is_a_word_of_update() {
+        // A program that does not run from NUVO's own place refuses the choice. It never hands it
+        // to KOS, which does not know the word, and never writes it anywhere.
+        for word in ["--ask", "--by-itself"] {
+            let Ok(code) = super::run(vec![OsString::from(word)], None) else {
+                panic!("{word} is a word of update");
+            };
+            assert_eq!(code, std::process::ExitCode::from(1), "{word}");
+        }
+        // The choice stands alone: another action beside it is refused.
+        let Ok(code) = super::run(
+            vec![OsString::from("--ask"), OsString::from("--check")],
+            None,
+        ) else {
+            panic!("--check is a word of update");
+        };
+        assert_eq!(code, std::process::ExitCode::from(1));
     }
 }

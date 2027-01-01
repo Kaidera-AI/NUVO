@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{File, Metadata},
     io::{self, Read},
     os::unix::{
@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -27,7 +27,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use rustix::{
-    fs::{AtFlags, FileType, OFlags, statat},
+    fs::{AtFlags, FileType, OFlags, Stat, statat},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -173,6 +173,102 @@ impl Elsewhere {
 /// Whether nobody can read this file or folder here, or it has just gone.
 fn passes(error: &io::Error) -> bool {
     closed(error) || missing(error)
+}
+
+/// What lies in each folder of the project.
+type Listing = HashMap<PathBuf, Vec<(OsString, Stat)>>;
+/// The kernel answers for many folders at once; more threads than this do not make it faster.
+const READERS: usize = 16;
+
+/// Every folder and entry, without following a link. Git's own data is left out: it does not go
+/// out as files, and nobody finds a content in it.
+fn listing(folder: &Path, stop: &dyn Fn() -> bool) -> io::Result<Listing> {
+    let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(READERS));
+    let mut all = Listing::new();
+    let mut level = vec![folder.to_owned()];
+    let mut left = SCAN_ENTRIES;
+    // One depth of the tree after the other, so the time limit is asked in between.
+    while !level.is_empty() {
+        if stop() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let next = AtomicUsize::new(0);
+        // Only this thread may ask `stop`; the others hear the answer from it.
+        let ended = AtomicBool::new(false);
+        let read = |stop: &dyn Fn() -> bool| -> io::Result<Vec<_>> {
+            let mut done = Vec::new();
+            while let Some(place) = level.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Some(entries) = entries_of(place, stop)? {
+                    done.push((place.clone(), entries));
+                }
+            }
+            Ok(done)
+        };
+        let found = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..readers.min(level.len()))
+                .map(|_| scope.spawn(|| read(&|| ended.load(Ordering::Relaxed))))
+                .collect();
+            let asked = || {
+                let over = stop();
+                ended.fetch_or(over, Ordering::Relaxed);
+                over
+            };
+            let found = read(&asked);
+            while others.iter().any(|other| !other.is_finished()) {
+                asked();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut found = found?;
+            for other in others {
+                let more = other
+                    .join()
+                    .map_err(|_| io::Error::other("a reader of the project ended early"))?;
+                found.extend(more?);
+            }
+            io::Result::Ok(found)
+        })?;
+        let mut below = Vec::new();
+        for (place, entries) in found {
+            left = left
+                .checked_sub(entries.len())
+                .ok_or_else(|| io::Error::other("the project has too many entries"))?;
+            below.extend(
+                entries
+                    .iter()
+                    .filter(|(_, info)| FileType::from_raw_mode(info.st_mode).is_dir())
+                    .map(|(name, _)| place.join(name)),
+            );
+            all.insert(place, entries);
+        }
+        level = below;
+    }
+    Ok(all)
+}
+
+/// `None`: the folder is gone or may not be entered.
+fn entries_of(place: &Path, stop: &dyn Fn() -> bool) -> io::Result<Option<Vec<(OsString, Stat)>>> {
+    let (fd, entries) = match directory_entries(place) {
+        Ok(opened) => opened,
+        Err(error) if passes(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        if stop() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if matches!(name.as_bytes(), b"." | b"..") || name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        match statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(info) => found.push((name.to_owned(), info)),
+            Err(error) if passes(&error.into()) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(Some(found))
 }
 
 /// One content on its way into both digests.
@@ -353,12 +449,14 @@ struct Look<'a> {
 
 impl Look<'_> {
     fn run(mut self) -> io::Result<()> {
+        // Read once: the later walks ask the same folders about what the first one learned.
+        let listing = listing(&self.list.folder, self.stop)?;
         for walk in 0.. {
             self.again = false;
             self.alike.clear();
             self.lengths = Lengths::new(self.memory.contents());
             self.known.elsewhere = Elsewhere::new(self.memory);
-            self.walk()?;
+            self.walk(&listing)?;
             for link in self.known.links.clone() {
                 self.link(&link)?;
             }
@@ -403,36 +501,19 @@ impl Look<'_> {
         }
     }
 
-    fn walk(&mut self) -> io::Result<()> {
+    fn walk(&mut self, listing: &Listing) -> io::Result<()> {
         let folder = self.list.folder.clone();
         let mut open = vec![(folder, false)];
-        let mut left = SCAN_ENTRIES;
         while let Some((place, covered)) = open.pop() {
-            let (fd, entries) = match directory_entries(&place) {
-                Ok(opened) => opened,
-                Err(error) if passes(&error) => continue,
-                Err(error) => return Err(error),
+            let Some(entries) = listing.get(&place) else {
+                continue;
             };
-            for entry in entries {
+            for (name, info) in entries {
                 if (self.stop)() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                let entry = entry?;
-                let name = OsStr::from_bytes(entry.file_name().to_bytes());
-                // Git's own data does not go out as files, and nobody finds a content in it.
-                if matches!(name.as_bytes(), b"." | b"..") || name.eq_ignore_ascii_case(".git") {
-                    continue;
-                }
-                left = left
-                    .checked_sub(1)
-                    .ok_or_else(|| io::Error::other("the project has too many entries"))?;
-                let info = match statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(info) => info,
-                    Err(error) if passes(&error.into()) => continue,
-                    Err(error) => return Err(error.into()),
-                };
                 let path = place.join(name);
-                let number = stat_identity(&info);
+                let number = stat_identity(info);
                 match FileType::from_raw_mode(info.st_mode) {
                     FileType::Directory => {
                         let private = covered
@@ -1377,5 +1458,21 @@ mod tests {
         let allowed = scan(&["server.crt".into()]).unwrap();
         assert_eq!(allowed.hidden(), ["server.pem"]);
         assert!(scan(&["ordinary".into()]).is_err());
+    }
+
+    #[test]
+    fn the_time_limit_is_asked_inside_one_large_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        for number in 0..50 {
+            fs::write(folder.join(number.to_string()), "").unwrap();
+        }
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        };
+        let error = listing(&folder, &stop).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }

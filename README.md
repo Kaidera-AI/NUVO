@@ -11,30 +11,30 @@ In a chat it reads your project, and asks before it changes a file or runs a com
 
 What NUVO reads, and what its commands print, goes to the model provider you choose. A request also carries the name and version of NUVO. NUVO itself sends nothing to Kaidera.
 
-**Status: 0.2.27, early.** There are packages for Linux on x86-64 and for Macs with Apple silicon.
+**Status: 0.2.29, early.** There are packages for Linux on x86-64 and for Macs with Apple silicon.
 
 ## Get it
 
-Both packages are on the [releases page](https://github.com/Kaidera-AI/NUVO/releases/tag/v0.2.27). These lines download one, check that it is complete and unchanged, unpack it and start it. The check must say `OK`; stop if it does not.
+Both packages are on the [releases page](https://github.com/Kaidera-AI/NUVO/releases/tag/v0.2.29). These lines download one, check that it is complete and unchanged, unpack it and start it. The check must say `OK`; stop if it does not.
 
 **Linux on x86-64**, with glibc 2.39 or newer, as in Rocky and RHEL 10, Ubuntu 24.04 or Debian 13. Rocky and RHEL 9 are too old for this package.
 
 ```sh
-curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.27/nuvo-0.2.27-x86_64-linux.tar.gz
-curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.27/SHA256SUMS
+curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.29/nuvo-0.2.29-x86_64-linux.tar.gz
+curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.29/SHA256SUMS
 grep x86_64-linux SHA256SUMS | sha256sum -c
-tar -xzf nuvo-0.2.27-x86_64-linux.tar.gz
-./nuvo-0.2.27/nuvo --version
+tar -xzf nuvo-0.2.29-x86_64-linux.tar.gz
+./nuvo-0.2.29/nuvo --version
 ```
 
 **Mac with Apple silicon**, macOS 13 or newer (tested on macOS 27):
 
 ```sh
-curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.27/nuvo-0.2.27-macos-arm64.tar.gz
-curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.27/SHA256SUMS
+curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.29/nuvo-0.2.29-macos-arm64.tar.gz
+curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.29/SHA256SUMS
 grep macos-arm64 SHA256SUMS | shasum -a 256 -c
-tar -xzf nuvo-0.2.27-macos-arm64.tar.gz
-./nuvo-0.2.27/nuvo --version
+tar -xzf nuvo-0.2.29-macos-arm64.tar.gz
+./nuvo-0.2.29/nuvo --version
 ```
 
 The program for the Mac is signed and was checked by Apple. At its first start the Mac asks Apple about it, so be online then. If nothing happens after a command, look for a question of the Mac about access to a folder, perhaps behind the window, and allow it.
@@ -43,7 +43,7 @@ Then put `nuvo` into a folder of your own that is in your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
-mv nuvo-0.2.27/nuvo ~/.local/bin/
+mv nuvo-0.2.29/nuvo ~/.local/bin/
 nuvo --version
 ```
 
@@ -52,12 +52,16 @@ If the last line says "command not found", as on most Macs, add the folder to yo
 To check by hand that the list `SHA256SUMS` comes from Kaidera, load `SHA256SUMS.sig` from the same place and ask `ssh-keygen`, which is on every Mac and most Linux systems. It must say `Good "nuvo-release" signature`:
 
 ```sh
-curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.27/SHA256SUMS.sig
+curl -fLO https://github.com/Kaidera-AI/NUVO/releases/download/v0.2.29/SHA256SUMS.sig
 echo 'kaidera ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN6TRQO6i5EFxyUDUNq7Fhq2KAcp7ihs+wmOEZTzdaa/' > kaidera.key
 ssh-keygen -Y verify -f kaidera.key -I kaidera -n nuvo-release -s SHA256SUMS.sig < SHA256SUMS
 ```
 
-**Later versions.** `nuvo update` installs the newest release from GitHub after it has checked this signature by itself. It needs a folder you may write to. `nuvo update --check` only looks. `nuvo update --back` returns to the version before the last update; a second `--back` goes forward again. With `--json` the answer is JSON. If KOS installed NUVO, `nuvo update` hands the request to KOS. NUVO 0.2.2 and older do not know this command: download 0.2.27 by hand once.
+**Later versions.** `nuvo update` installs the newest release from GitHub after it has checked this signature by itself. The versions lie together in one place of their own: `~/.local/share/nuvo` on Linux, `~/Library/Application Support/nuvo` on a Mac, or `NUVO_HOME`. Each version is a folder with the program, the package it came from under the name that `SHA256SUMS` gives it, `SHA256SUMS`, `SHA256SUMS.sig` and the lease that KOS reads; only you can open that place. The command `~/.local/bin/nuvo` is a link to the version in use, and switching is one rename of a new link. A program already at that name which NUVO did not put there is left as it is, unless it is the NUVO that runs: then the link takes its place. A NUVO that is that program itself, and not a link, looks for a new version once a day at a start like one in the place, and installs only a newer one. `nuvo update` with the version it already runs installs that version into the place and leads the command to it. `nuvo update --check` only looks. `nuvo update --file <package.tar.gz>` installs a package you downloaded, with `SHA256SUMS` and `SHA256SUMS.sig` beside it, and needs no network; it never goes back to an older version than the one the command leads to, and a version that no longer passes its signed list does not hold it back. `nuvo update --back` returns to the version before the last update, and only one whose signed list still holds; a second `--back` goes forward again. NUVO remembers the version you left: the daily look does not put it back by itself, only a newer version does, or `nuvo update` when you ask. The first update over a NUVO you put there by hand keeps that program, and `--back` leads to it again. Two updates at once: the second says busy. If anything breaks, the version in use stays. With `--json` the answer is JSON. If KOS installed NUVO, `nuvo update` hands the request to KOS. NUVO 0.2.2 and older do not know this command: download 0.2.22 by hand once.
+
+**Each start checks itself.** At every start of a chat or a run, a NUVO that runs from this place checks that its version still passes its own signed list: the signature, the row of this system and the version, and the sum of the package that this row gives. It then compares the program with the program inside that package, byte for byte. With a program of about 30 MB the check takes about 0.2 s at a start on an ordinary machine. A program that was replaced does not check itself: whoever replaces it can replace the package, the list and its signature with it. The wall is the check by KOS from outside, which reads the same folder and the same signed list. If the check does not pass, the version before that passes starts instead with the same arguments, and one sentence on standard error says so. If no version passes, one sentence says how to install NUVO again, and NUVO goes on with the program that runs.
+
+**A new version, once a day.** At most once a day, at a start, and in the background without delaying it, NUVO looks for a new version. The day counts as looked only when the look is done, not when it starts; a look that started and did not finish is not started again for an hour. `nuvo update --by-itself` is the default: it installs the new version, and the next start says which version runs and that it is new. `nuvo update --ask` only says at the next start that a new version is there, and how to get it. The choice lies in this place; no file of a project and no variable changes it. The look asks GitHub for the signed list and nothing else: nothing about you or your project is sent. An open chat keeps its version. Without a network the look fails quietly, and the start goes on.
 
 ## Choose the model
 
@@ -73,7 +77,7 @@ ssh-keygen -Y verify -f kaidera.key -I kaidera -n nuvo-release -s SHA256SUMS.sig
 | `NUVO_MODELS` | optional, more models at the same address, see [A second model](#a-second-model) |
 | `NUVO_PARTNER` | optional, one of these models as a partner, see [Two models on one message](#two-models-on-one-message) |
 | `NUVO_FUSION` | with a partner: `check` (default), or `full` with a common look and a talk before the work |
-| `NUVO_HOME` | optional, where NUVO keeps its chats instead of `~/.local/share/nuvo` |
+| `NUVO_HOME` | optional, where NUVO keeps its chats and its versions instead of `~/.local/share/nuvo` |
 
 | Provider | `NUVO_PROVIDER_URL` | `NUVO_PROVIDER_FORMAT` |
 |---|---|---|
@@ -162,7 +166,7 @@ To know what changed, NUVO remembers the commit at your first message. When file
 
 The reviewer sees the project's `AGENTS.md` as it was when the chat was opened, your recent messages and whole-file diffs, and can look around the project with simple commands in a read-only sandbox. The chat lists files that did not fit. If no file fits, NUVO skips the review. Findings appear under the reviewer's model name, and NUVO waits for you to ask before making repairs.
 
-<a id="private-files-and-other-models"></a>**Private files and other models.** Besides the model you chat with, the reviewer, a partner and the members of a council can get parts of your project, often at another provider. None of them gets a file that usually holds secrets, such as `.env`, also not under an ordinary name. NUVO looks at the whole project before it answers each message, and again before it gives another model a change or a copy of the project. It knows a private file again by its number on the disk, whatever is written into it later, and by its content, so also a copy, whatever its line ends are. When a private name is a link, NUVO also knows the link under another name and the place it leads to. For this it keeps fingerprints with the chat, made with a key of that chat, but no names and no content. A file of fewer than 9 bytes, such as one with only `{}`, does not count by its content, and one that is like a file with `example`, `sample` or `template` in its name when the chat begins counts as ordinary. A partner that works in your project asks you before it opens such a file; as long as one with an ordinary name is there, it asks before every command.
+<a id="private-files-and-other-models"></a>**Private files and other models.** Besides the model you chat with, the reviewer, a partner and the members of a council can get parts of your project, often at another provider. None of them gets a file that usually holds secrets, such as `.env`, also not under an ordinary name. A name that ends in `.env`, such as `prod.env`, counts too; example, sample and template files do not. NUVO looks at the whole project before it answers each message, and again before it gives another model a change or a copy of the project. It knows a private file again by its number on the disk, whatever is written into it later, and by its content, so also a copy, whatever its line ends are. When a private name is a link, NUVO also knows the link under another name and the place it leads to. For this it keeps fingerprints with the chat, made with a key of that chat, but no names and no content. A file of fewer than 9 bytes, such as one with only `{}`, does not count by its content, and one that is like a file with `example`, `sample` or `template` in its name when the chat begins counts as ordinary. A partner that works in your project asks you before it opens such a file; as long as one with an ordinary name is there, it asks before every command.
 
 If NUVO cannot look, or needs more than 20 seconds, no other model gets anything of the project for this message, and the chat says so. When a private name is a link to a folder outside the project, or to a file there that NUVO cannot read, NUVO would not know a copy of what is there. Then no other model gets anything of the project in this chat, and an order that names another model does not start. Take the link out of the project and start a new chat or order. That is so for good in a chat that began with an older NUVO, because nobody knows what was renamed in it: start a new chat there. The model you chat with goes on in any case.
 
@@ -346,7 +350,7 @@ In Fusion the message also ends when this happens to the partner, whatever step 
 
 In a chat, NUVO sends its questions to the app.
 
-**Full access in KOS asks nothing.** When the chat in KOS is set to Full access, NUVO sends none of the questions below, also none about a file that may hold secrets. Instead it hides the values of such files: of the private files of the project (the names listed below) and of one that a command or the read tool names elsewhere. The command runs, the model gets `[key removed]` (or `█`) in place of a value, and one line under the result says so. NUVO refuses a `write` or an `edit` that would put this mark into a file, but not a command that writes it. Hidden are the values of `NAME=value` and `name: value` lines, the strings of a JSON file, the body lines of a key file, the password inside an address and a lone token, of at least 8 characters, but no numbers and no paths. Under a name that does not speak of a key or password, **everything stays visible except a run of 12 or more letters and digits mixed** (and nothing with an `@`); do not rely on the hiding for a password of words kept under such a name. Not hidden: an older value from the history of Git (`git show`, `git log -p`, `git diff` after a key was changed), a value in another form (base64, hex, reversed, cut into pieces, split over lines, partly shown or with escapes), a value in a picture, a secret in an address without a password part, a file that a command reaches without naming it (through a variable, `cd` and a pattern, or a script, outside the project), what another program sends elsewhere or writes into a file, a value that a command creates and shows before NUVO could read it in its file (in a background job, for example), and files over 256 KB, more than 200 private files or a search longer than 5 seconds; NUVO says so under the result when it passes such a limit. A guard rule that you wrote yourself still asks, and the question names it. The rules that come with KOS (the Default) do not ask under Full access. One limit, with KOS up to 0.2.30: when a rule of the Default and a rule of yours both ask about the same command, the guard names only the first, and NUVO does not ask. When the guard asks about deleting a folder, NUVO counts it first: with more than 20,000 files and folders, or when it cannot name the target for sure (anything but a plain `rm`), the command is not run and the model is told to delete in smaller parts. NUVO reads the choice from KOS's own records before each question; when it cannot read it, or your KOS profile belongs to a team in the cloud, it asks as on every other setting.
+**Full access in KOS asks nothing.** When the chat in KOS is set to Full access, NUVO sends none of the questions below, also none about a file that may hold secrets. Instead it hides the values of such files: of the private files of the project (the names listed below) and of one that a command or the read tool names elsewhere. The command runs, the model gets `[key removed]` (or `█`) in place of a value, and one line under the result says so. NUVO refuses a `write` or an `edit` that would put this mark into a file, but not a command that writes it. Hidden are the values of `NAME=value` and `name: value` lines, the strings of a JSON file, the body lines of a key file, the password inside an address and a lone token, of at least 8 characters, but no numbers and no paths. Under a name that does not speak of a key or password, **everything stays visible except a run of 12 or more letters and digits mixed** (and nothing with an `@`); do not rely on the hiding for a password of words kept under such a name. Not hidden: an older value from the history of Git (`git show`, `git log -p`, `git diff` after a key was changed), a value in another form (base64, hex, reversed, cut into pieces, split over lines, partly shown or with escapes), a value in a picture, a secret in an address without a password part, a file that a command reaches without naming it (through a variable, `cd` and a pattern, or a script, outside the project), what another program sends elsewhere or writes into a file, a value that a command creates and shows before NUVO could read it in its file (in a background job, for example), and files over 256 KB, more than 200 private files or a search longer than 5 seconds; NUVO says so under the result when it passes such a limit. A guard rule that you wrote yourself still asks, and the question names it. The rules that come with KOS (the Default) do not ask under Full access. One limit, with KOS up to 0.2.30: when a rule of the Default and a rule of yours both ask about the same command, the guard names only the first, and NUVO does not ask. When the guard asks about deleting a folder, NUVO counts it first: with more than 20,000 files and folders (with KOS 0.2.31 or newer: more than 1,000,000), more than 3 seconds of counting, more than 20,000 with a private file among them (outside `.git` and `node_modules`), or when it cannot name the target for sure (anything but a plain `rm`), the command is not run and the model is told to delete in smaller parts. NUVO reads the choice from KOS's own records before each question; when it cannot read it, or your KOS profile belongs to a team in the cloud, it asks as on every other setting.
 
 Some other apps can be set to answer for you, often also under the name “Full access”; then you see none of the questions below.
 

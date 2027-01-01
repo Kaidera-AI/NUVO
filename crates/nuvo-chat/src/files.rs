@@ -93,6 +93,20 @@ pub(crate) fn git_path(relative: &Path) -> bool {
 /// Hold a folder, so it stays the same one whatever its name leads to later. The path is a
 /// canonical one: a link that somebody puts on the way meanwhile is not followed.
 pub fn folder(path: &Path) -> io::Result<OwnedFd> {
+    // One call that follows no link anywhere on the way does the same as the walk below, and a
+    // walk of a large project opens thousands of folders. Whatever it refuses, the walk judges.
+    #[cfg(target_os = "linux")]
+    if path.is_absolute()
+        && let Ok(held) = rustix::fs::openat2(
+            CWD,
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            rustix::fs::ResolveFlags::NO_SYMLINKS,
+        )
+    {
+        return Ok(held);
+    }
     let mut names = path.components();
     if names.next() != Some(Component::RootDir) {
         return Err(io::ErrorKind::InvalidInput.into());

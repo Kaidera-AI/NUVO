@@ -1,31 +1,25 @@
 // Copyright 2026 Kaidera AI
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    io::{Read, Write},
-    path::Path,
-    time::Duration,
-};
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use flate2::read::GzDecoder;
 use reqwest::{Client, Url, redirect::Policy};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::{Digest, Sha256, Sha512};
 use tokio::time::{Instant, timeout_at};
 
-use super::{Error, Version, write_error};
+use super::{Error, Version};
 
-const CHECKSUMS: &str = "SHA256SUMS";
-const SIGNATURE: &str = "SHA256SUMS.sig";
+pub(super) const CHECKSUMS: &str = "SHA256SUMS";
+pub(super) const SIGNATURE: &str = "SHA256SUMS.sig";
 const NAMESPACE: &[u8] = b"nuvo-release";
 const KEY_TYPE: &[u8] = b"ssh-ed25519";
 const HASH_TYPE: &[u8] = b"sha512";
 const ARMOR_BEGIN: &[u8] = b"-----BEGIN SSH SIGNATURE-----\n";
 const ARMOR_END: &[u8] = b"\n-----END SSH SIGNATURE-----";
-const INDEX_LIMIT: usize = 16 * 1024;
-const PACKAGE_LIMIT: usize = 100 * 1024 * 1024;
-const PROGRAM_LIMIT: u64 = 200 * 1024 * 1024;
+pub(super) const INDEX_LIMIT: usize = 16 * 1024;
+pub(super) const PACKAGE_LIMIT: usize = 100 * 1024 * 1024;
 const REDIRECT_LIMIT: usize = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,7 +52,8 @@ impl<'a> Source<'a> {
         Ok(Self { base, key, client })
     }
 
-    pub(super) async fn latest(&self, platform: &str) -> Result<Asset, Error> {
+    /// The signed list and its signature, with the package for this system among them.
+    pub(super) async fn signed(&self, platform: &str) -> Result<(Vec<u8>, Vec<u8>, Asset), Error> {
         let deadline = Instant::now() + LIST_TIMEOUT;
         let latest = format!("{}/latest/download", self.base);
         // A release that appears between the two files gives a pair that does not fit: look again.
@@ -70,7 +65,7 @@ impl<'a> Source<'a> {
                 .get(&format!("{latest}/{SIGNATURE}"), INDEX_LIMIT, deadline)
                 .await?;
             if verify(&list, &signature, self.key).is_some() {
-                return Asset::parse(&list, platform);
+                return Asset::parse(&list, platform).map(|asset| (list, signature, asset));
             }
         }
         Err(Error::NotGenuine)
@@ -145,12 +140,12 @@ fn github(url: &Url) -> bool {
 
 pub(super) struct Asset {
     pub(super) version: Version,
-    file: String,
-    checksum: String,
+    pub(super) file: String,
+    pub(super) checksum: String,
 }
 
 impl Asset {
-    fn parse(list: &[u8], platform: &str) -> Result<Self, Error> {
+    pub(super) fn parse(list: &[u8], platform: &str) -> Result<Self, Error> {
         let mut version = None;
         let mut found = None;
         for line in std::str::from_utf8(list)
@@ -188,40 +183,6 @@ impl Asset {
         }
         found.ok_or(Error::Unsupported)
     }
-}
-
-pub(super) fn unpack(
-    package: &[u8],
-    version: Version,
-    mut output: impl Write,
-    folder: &Path,
-) -> Result<(), Error> {
-    let mut archive = tar::Archive::new(GzDecoder::new(package));
-    let expected = format!("nuvo-{version}/nuvo");
-    let mut found = false;
-    for entry in archive.entries().map_err(|_| Error::NotGenuine)? {
-        let mut entry = entry.map_err(|_| Error::NotGenuine)?;
-        if entry.path_bytes().as_ref() != expected.as_bytes() {
-            continue;
-        }
-        let mut remaining = entry.size();
-        if found || !entry.header().entry_type().is_file() || remaining > PROGRAM_LIMIT {
-            return Err(Error::NotGenuine);
-        }
-        found = true;
-        let mut buffer = [0; 8192];
-        while remaining != 0 {
-            let len = remaining.min(buffer.len() as u64) as usize;
-            entry
-                .read_exact(&mut buffer[..len])
-                .map_err(|_| Error::NotGenuine)?;
-            output
-                .write_all(&buffer[..len])
-                .map_err(|err| write_error(folder, &err))?;
-            remaining -= len as u64;
-        }
-    }
-    found.then_some(()).ok_or(Error::NotGenuine)
 }
 
 pub(super) fn verify(list: &[u8], armor: &[u8], key: &str) -> Option<()> {
